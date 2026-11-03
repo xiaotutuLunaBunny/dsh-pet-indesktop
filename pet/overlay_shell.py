@@ -810,6 +810,7 @@ class ShellOverlayWindow(OverlayWindow):
         self._press_pos = None
         self.behavior = None  # 宿主挂载（ScreenHost）；contextMenuEvent 查表读它
         self.edge_probe = None  # 宿主挂载；拖拽/点击事件接线
+        self.cute = None  # 宿主挂载；可爱互动（抚摸/双击/犯困）事件接线
         self.host = None  # 所在宿主（ScreenHost 构造时回填）
         # 真拖拽升级（过 DRAG_THRESHOLD）才通知探头取消会话（旧机语义：
         # 按下只是点击候选，探头会话的点击拉直因此才有机会生效——按下即
@@ -824,6 +825,10 @@ class ShellOverlayWindow(OverlayWindow):
     def _probe_of(self, sprite):
         """该 sprite 的边缘探头世界（单窗：本窗口那一个）。"""
         return self.edge_probe
+
+    def _cute_of(self, sprite):
+        """该 sprite 的可爱互动世界（单窗：本窗口那一个）。"""
+        return self.cute
 
     def _sprite_space_pos(self, local_pos):
         """本窗局部坐标 → 被拖 sprite **当前宿主窗**的局部坐标。
@@ -879,6 +884,11 @@ class ShellOverlayWindow(OverlayWindow):
             route_spin = getattr(self, "_click_route_spin", None)
             if callable(route_spin) and route_spin(grab):
                 return
+            # 可爱互动·双击连击：第二下换成更热烈的专属回应并消费这一下
+            # （第一下与既有普通点击反馈逐字不变，见 sprite_cute_touch）。
+            cute = self._cute_of(grab)
+            if cute is not None and cute.on_sprite_clicked(grab):
+                return
             clicked = behavior.on_sprite_clicked(grab)
             squash = getattr(grab, "squash", None)
             if callable(squash):
@@ -905,6 +915,12 @@ class ShellOverlayWindow(OverlayWindow):
         else:
             # 无探头世界：真拖拽松手的待机收尾同样要走到（F1）
             behavior.on_drag_released(grab)
+        if committed:
+            # 可爱互动·抚摸：真拖拽松手才谈「在原地揉了几下」（点击候选期没有
+            # 拖拽采样）。放在待机收尾之后：识别成抚摸时这次覆盖待机动画。
+            cute = self._cute_of(grab)
+            if cute is not None:
+                cute.on_sprite_drag_released(grab)
 
     def dragEnterEvent(self, event) -> None:  # noqa: N802 (Qt 命名)
         feeding = getattr(self, "_feeding", None)
@@ -1272,6 +1288,12 @@ class OverlayShell(QObject):
         host = self._main_host
         return host.throw_egg if host is not None else None
 
+    @property
+    def _cute(self):
+        """主宿主的可爱互动世界（观察面，同 ``_probe``/``_throw_egg`` 口径）。"""
+        host = self._main_host
+        return host.cute if host is not None else None
+
     def hosts(self) -> list:
         """当前全部宿主（只读副本；单窗下恒为一个元素）。"""
         return list(self._hosts)
@@ -1516,7 +1538,14 @@ class OverlayShell(QObject):
         from .sprite_throw_egg import create_throw_egg_world
         host.throw_egg = create_throw_egg_world(
             QRect(host.bounds), probe=host.probe)
-        host.extras = [host.probe, host.throw_egg]
+        # 可爱互动（抚摸/双击连击/犯困小憩）：extras 尾段——它是"演一段动画 +
+        # 冒一句台词"的消费方，要读结算后的 sprite 状态。三个开关热读，
+        # 全关时一次 config 取值即早退，不建任何簿记。
+        from .sprite_cute_touch import create_cute_touch_world
+        host.cute = create_cute_touch_world(
+            self._config, play=self._cute_play, say=self._cute_say,
+            busy=self._cute_busy)
+        host.extras = [host.probe, host.throw_egg, host.cute]
         self._wire_host_overlay(host, host.overlay)
         self._connect_host_screen(host)
         self._bind_feeding(host)
@@ -1524,6 +1553,11 @@ class OverlayShell(QObject):
     def _wire_host_overlay(self, host, overlay) -> None:
         """把壳层的窗口回调挂到该宿主的 overlay 上（新建与换屏共用一份清单）。"""
         overlay.edge_probe = host.probe
+        overlay.cute = host.cute
+        # 可爱互动的两个采样入口（未接线的 overlay = 完全不记账）：按下开新会话、
+        # 真拖拽中的指针 x 喂往复计数。
+        overlay._press_cb = self._on_sprite_pressed
+        overlay._drag_motion_cb = self._on_sprite_drag_motion
         overlay.click_feedback = self._click_feedback
         # 点击气泡族（余额/点击自言自语）+ 点击音效：与 click_feedback 同位置注入
         overlay._on_sprite_click = self._on_sprite_click
@@ -1566,12 +1600,75 @@ class OverlayShell(QObject):
         """
         self._sound.on_click()
 
-    def _wire_sprite_removed_hooks(self, overlay, host=None) -> None:
-        """挂 sprite-removed 三条注销监听（``_build`` 与宿主换屏共用）。
+    # ---------------------------------------------------------- 可爱互动三面
+    def _cute_of_sprite(self, sprite):
+        """该 sprite 所在宿主的可爱互动世界（事件回调的取数面，同探头口径）。"""
+        host = self._host_of(sprite) or self._main_host
+        return None if host is None else host.cute
 
-        ``overlay.remove_sprite`` 按这三条注销外部簿记：行为状态表
+    def _on_sprite_pressed(self, sprite) -> None:
+        """按下：抚摸会话开新一轮 + 认一次活跃（犯困中被点当场惊醒）。"""
+        cute = self._cute_of_sprite(sprite)
+        if cute is not None:
+            cute.on_sprite_pressed(sprite)
+
+    def _on_sprite_drag_motion(self, sprite, x: float) -> None:
+        """真拖拽中的指针水平采样（全局 x）：世界自己按开关决定要不要记账。"""
+        cute = self._cute_of_sprite(sprite)
+        if cute is not None:
+            cute.on_sprite_motion(sprite, float(x))
+
+    def _cute_play(self, sprite, name: str) -> bool:
+        """出演面：一次性动画落到**这只**的行为控制器（无世界/无素材都回 False）。
+
+        ``play_once`` 自带「名字不在素材库就失败」守卫，所以素材缺失时只是不出演，
+        世界那边照样只降不炸（见 ``sprite_cute_touch._react``）。
+        """
+        host = self.host_for_sprite(sprite)
+        if host is None or not str(name or ""):
+            return False
+        try:
+            return bool(host.behavior.play_once(sprite, str(name)))
+        except Exception:
+            logging.debug("overlay: 可爱互动播放失败 %s", name, exc_info=True)
+            return False
+
+    def _cute_say(self, sprite, text: str) -> bool:
+        """台词面：走该 sprite 自己的自言自语落点（气泡门禁/时长/可点态一并继承）。
+
+        主宠 = 壳自身，子宠 = 它的自言自语宿主；没有宿主（未建/已退出）就静默
+        降级，不硬塞主宠的气泡——那是别宠头顶。
+        """
+        host = self._self_talk_host(sprite)
+        if host is None:
+            return False
+        try:
+            return bool(host._show_self_talk_text(str(text)))
+        except Exception:
+            logging.debug("overlay: 可爱互动台词失败", exc_info=True)
+            return False
+
+    def _cute_busy(self, sprite=None) -> bool:
+        """忙判定：唱歌中、或联动动画在播/在排队——可爱互动不抢既有表演的画面。
+
+        与 ``sprite_cute_touch._busy`` 里的 sprite 级判据（拖拽中/抛掷飞行中）互补：
+        那两条世界自己看得到，音频与 Agent 联动只有壳知道。
+        """
+        del sprite  # 唱歌/联动是进程级呈现面，逐宠不各有一份
+        if bool(getattr(self, "_music_sing_active", False)):
+            return True
+        if getattr(self, "_link_anim_current", None) or getattr(self, "_pending_link_anim", None):
+            return True
+        probe = getattr(self, "_link_anim_busy", None)
+        return bool(probe()) if callable(probe) else False
+
+    def _wire_sprite_removed_hooks(self, overlay, host=None) -> None:
+        """挂 sprite-removed 四条注销监听（``_build`` 与宿主换屏共用）。
+
+        ``overlay.remove_sprite`` 按这些注销外部簿记：行为状态表
         （``behavior.forget``）、边缘探头 armed/预进入状态（``probe.forget``）、
-        抛掷彩蛋角度（``throw_egg.forget``）。迁移重建 overlay 时漏挂，则
+        抛掷彩蛋角度（``throw_egg.forget``）、可爱互动的抚摸/连击/困意
+        （``cute.forget``）。迁移重建 overlay 时漏挂，则
         屏热插拔/主屏切换之后再退出任意一只宠都不再注销——每退一只泄漏一份
         强引用（含 pixmap/命中图）与探头状态。
         """
@@ -1579,6 +1676,7 @@ class OverlayShell(QObject):
         overlay.add_sprite_removed_listener(host.behavior.forget)
         overlay.add_sprite_removed_listener(host.probe.forget)
         overlay.add_sprite_removed_listener(host.throw_egg.forget)
+        overlay.add_sprite_removed_listener(host.cute.forget)
 
     def _create_main_library(self):
         """per-pet MovieLibrary（T3）；角色素材缺失回退默认角色（口径同
@@ -6515,6 +6613,8 @@ class OverlayShell(QObject):
             for host in self._hosts:
                 if host.probe is not None:
                     host.probe.resume()
+                if host.cute is not None:
+                    host.cute.resume()
             if self._alert_current is not None:
                 # 队列提醒（含已迁移到子宠的）整窗恢复也走承载宠漏斗：legacy
                 # `_sticky_*` 重挂会把同一条提醒在"当前目标"上再挂一份
@@ -6545,6 +6645,8 @@ class OverlayShell(QObject):
             for host in self._hosts:
                 if host.probe is not None:
                     host.probe.pause()
+                if host.cute is not None:
+                    host.cute.pause()
             self._pause_shared_subsystems()
             self._set_all_clips_paused(True)
             self._pause_warm_all()

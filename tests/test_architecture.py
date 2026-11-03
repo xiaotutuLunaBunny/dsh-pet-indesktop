@@ -307,7 +307,10 @@ WINDOW_PY_LINE_BUDGET = 4671
 # 按文件约定只随实测校准，不为达标压行（拆分仍是待办）。
 # 2026-10-22 上调到 2722：AI 域新增「场景扮演」组的一行 claim（roleplay_enabled /
 # roleplay_scene），行本体在 _AiSettingsPage。实测 2722。
-MODERN_SETTINGS_DIALOG_PY_LINE_BUDGET = 2722  # 2026-10-22：场景扮演组 claim 一行
+# 2026-11-03 上调到 2726：可爱互动三开关的 `_write_config` 写回三行 + 一行口径注释；
+# 三行与紧邻的「边缘探头」同形态（一控件一键一直写），没有新页面、没有新控件类型。
+# 实测 2726。
+MODERN_SETTINGS_DIALOG_PY_LINE_BUDGET = 2726  # 2026-11-03：可爱互动三开关写回
 
 
 def _read(name: str) -> str:

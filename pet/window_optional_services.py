@@ -54,6 +54,7 @@ class WindowFeatureGateMixin:
     _golden_spin: Any = None
     _edge_probe: Any = None
     _throw_egg: Any = None
+    _cute: Any = None
     _music_lyric: Any = None
 
     # ------------------------------------------------------------ 判定
@@ -146,6 +147,10 @@ class WindowFeatureGateMixin:
         if self._throw_egg is None:
             from .throw_egg import ThrowEggController
             self._throw_egg = ThrowEggController(self)
+        if self._cute is None:
+            from .window_cute_touch import CuteTouchController
+            self._cute = CuteTouchController(self)
+            self._cute.sync_enabled()
         return self
 
     # ------------------------------------------------------------ 歌词显示
@@ -231,6 +236,27 @@ class WindowFeatureGateMixin:
         self.cfg.save()
         self._edge_probe.set_enabled(on)
 
+    # ------------------------------------------------------------ 可爱互动开关
+    def _set_cute_flag(self, key: str, on: bool) -> None:
+        """可爱互动三开关的共同写入口：写配置 + 落盘 + 同步控制器。
+
+        控制器是**每次判定现读配置**的（热改即时生效），这里的 sync 只负责
+        「犯困关掉时把 1s 表停掉」这一件有常驻成本的事。
+        """
+        self._install_effect_services()
+        self.cfg.set(key, bool(on))
+        self.cfg.save()
+        self._cute.sync_enabled()
+
+    def set_cute_pat_enabled(self, on: bool) -> None:
+        self._set_cute_flag("cute_pat_enabled", on)
+
+    def set_cute_double_tap_enabled(self, on: bool) -> None:
+        self._set_cute_flag("cute_double_tap_enabled", on)
+
+    def set_cute_sleepy_enabled(self, on: bool) -> None:
+        self._set_cute_flag("cute_sleepy_enabled", on)
+
     # ------------------------------------------------------------ 窗口钩子
     def _effects_probe_active(self) -> bool:
         return bool(getattr(self, "_edge_probe", None) and self._edge_probe.active)
@@ -274,11 +300,30 @@ class WindowFeatureGateMixin:
         return self._pick(idles)
 
     def _effects_consume_click(self) -> bool:
-        """点击事件先给效果层消费；边缘探头点击返回 True（普通点击不再触发）。"""
+        """点击事件先给效果层消费；边缘探头点击返回 True（普通点击不再触发）。
+
+        可爱互动的双击连击也在这里收口：第一下照常返回 False（Q 弹 + 点击动画 +
+        点击台词一律不变），只有短间隔内的第二下被消费并换成双击专属回应。
+        """
         if self._effects_probe_active():
             self._edge_probe.on_clicked()
             return True
+        cute = getattr(self, "_cute", None)
+        if cute is not None and cute.on_click():
+            return True
         return False
+
+    def _effects_on_press(self) -> None:
+        """按下开新一轮抚摸会话（弹弓/取消等不走松手的路径也保证不残留）。"""
+        cute = getattr(self, "_cute", None)
+        if cute is not None:
+            cute.on_press()
+
+    def _effects_note_drag_motion(self, x) -> None:
+        """拖拽期间的指针水平采样：只有按住拖动才喂，成本是一次减法。"""
+        cute = getattr(self, "_cute", None)
+        if cute is not None:
+            cute.on_motion(x)
 
     def _effects_route_click_golden_spin(self) -> bool:
         """点击触发黄金回旋路由。
@@ -318,6 +363,9 @@ class WindowFeatureGateMixin:
         edge = getattr(self, "_edge_probe", None)
         if edge is not None:
             edge.on_release(bool(was_dragging))
+        cute = getattr(self, "_cute", None)
+        if cute is not None:
+            cute.on_release(bool(was_dragging))
 
     def _effects_on_hidden(self) -> None:
         edge = getattr(self, "_edge_probe", None)
@@ -326,6 +374,9 @@ class WindowFeatureGateMixin:
         spin = getattr(self, "_golden_spin", None)
         if spin is not None:
             spin.cancel()
+        cute = getattr(self, "_cute", None)
+        if cute is not None:
+            cute.on_hidden()
         # 歌词轮询同属"不可见即零消耗"：隐藏期间停表，显示时由
         # _effects_on_shown → sync_music_lyric 按配置恢复。
         self.pause_music_lyric()
@@ -334,6 +385,9 @@ class WindowFeatureGateMixin:
         edge = getattr(self, "_edge_probe", None)
         if edge is not None:
             edge.resume()
+        cute = getattr(self, "_cute", None)
+        if cute is not None:
+            cute.on_shown()
         # 首次显示时若配置已开也在这里装上（sync_music_lyric 幂等）；
         # 隐藏期间用户可能刚改过开关，故恢复也要重读配置而不是无条件 start。
         self.sync_music_lyric()
@@ -403,4 +457,5 @@ class WindowFeatureGateMixin:
             self.agent_link_manager.apply_config()
         self._install_effect_services()
         self._edge_probe.set_enabled(bool(self.cfg.get("edge_probe_enabled", False)))
+        self._cute.sync_enabled()
         self.sync_music_lyric()

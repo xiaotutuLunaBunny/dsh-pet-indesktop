@@ -83,6 +83,61 @@ recovery
 
 ## 变更记录
 
+### 2026-11-03 — 可爱互动：3 个全局开关键 + 「互动 · 点击与音效」新组 + 菜单 1 个 id
+
+本刀**新增 3 个持久键**（`cute_pat_enabled` / `cute_double_tap_enabled` / `cute_sleepy_enabled`，
+默认全部**开**）与它们唯一的设置页入口，同时给右键菜单加**一个** `cute_touch` 子菜单 id。
+不改任何既有键的默认值、归属与保存语义；三条链都是**加在既有反馈之上**的增量（普通
+单击/拖拽的原有回应一字不改），所以关掉开关 = 回到改动前的行为，可当回归兜底用。
+
+| 项 | 本刀口径 |
+|---|---|
+| 新增键 | 三个都是**全新键**：老配置没有它们 → `_bool_or_default(..., True)` 取默认（缺失 ≠ 关闭）。出厂默认与「恢复全局默认」共用 `Config._initial_data()`，没有第二份真值；三键都进 reload 白名单（`test_config_schema` 快照）与 `normalize` 的字符串布尔防护（`bool("false") is True` 这条老坑同规防住） |
+| 归属 | 「互动」域 → 既有页内标签「点击与音效」→ **新组「可爱互动」**（`settings_interaction.build_cute_rows`）。准入复核：① 是偏好（要不要这些回应，长期生效）；② 低频跨任务（不是每次互动都要切）；③ 默认开且失败面只是"少一段动画"；④ 归属唯一——运行期只有这一份键，菜单子菜单与设置行写的是同一批键，无第二入口；⑤ 值得决策（有人就是不喜欢被摸/被双击打扰）；⑥ 契约完整（见下）。**不开新一级域**：只有 3 行 1 组，远不够「至少两个稳定设置组」的门槛，与「天气」「抽签」并列成标签同样不够格 |
+| 进程级 vs 逐宠 | 三个键**都不在** `PER_SLOT_SETTING_KEYS` → 子宠设置页改它们由配置路由直写主 `config.json`，因此**不置灰**（与 `edge_probe_enabled`、每日一签三键同口径）。`test_settings_slot_config_route` 的 `main_only` 清单已登记 |
+| 默认值为什么是开 | 三条链都不改变既有反馈，只在识别出新语义时追加呈现；素材缺失时降级为只出台词（`clip_for` 返回 `None` 不报错）。不存在「默认开着就把老用户行为打乱」的路径。**默认值的唯一声明处是 `cute_touch.FLAG_DEFAULTS`**：配置出厂值、`normalize`、两个拓扑的运行期热读（`_flag`）、菜单勾选初值都经 `cute_touch.flag_on()` 读同一个表——首版把运行期写成 `get(key, False)`，mock 配置里键恒在所以用例全绿，真机事件链一条都不响应，就是本仓「配置默认值 / 规范化默认值 / 运行时缺省必须同一个值」红线要防的事故；`test_flag_defaults_match_the_config_defaults` 拿 `Config._initial_data()` 与 `FLAG_DEFAULTS` 逐键对比把它钉死 |
+| 菜单落点 | **一个** id `cute_touch` 挂子菜单（三个可勾选行），同 `add_quiet_mode_menu` / `add_harness` 的先例：用户自己编排过的布局与 `modern-default-v1` 模板里只会出现这一个 id，新增三个 id 对老布局不生效（凭空多出的 id 不落位）。位置 = 「桌宠控制」子菜单末位，紧随「边缘探头」 |
+| 依赖呈现 | 双击连击与既有「点击触发黄金回旋」（`golden_spin_on_click`）在**同一事件**上争抢：黄金回旋开着时连点用来累计圈数，双击让位。这是运行期优先级而非配置依赖（不改任何一个键的值），因此按判例把口径**写进行说明**（`build_cute_rows` 的 hint）而不是隐藏 |
+| 保存时机 | 既有：随设置窗关闭的 `_write_config` 写回，不新增保存路径。运行期两个拓扑都**热读**这三个键（legacy 走 `CuteTouchController._flag`、overlay 走 `SpriteCuteTouchWorld._flag`）→ 保存即当场生效，无需重启。菜单行的 `toggled` 直写同一批键 |
+| 搜索 / 默认标记 | 三个行键与顶层配置键同名 → 走 `settings_default_marks` 的"同名回落"，进「已修改」标记与单项重置覆盖面；搜「抚摸」「双击」「犯困」都命中并自动切到「点击与音效」标签 |
+| 常驻成本 | 只有「犯困」带一个 **1s 单发节拍**（阈值本身几十秒量级），且 `sync_enabled` 在关掉时**根本不启动**这张表；抚摸/双击是纯事件驱动的零成本记账（开关关着时第一次配置读就返回，不建簿记）。详见交付报告的实测数字 |
+| 恢复 | 无需专用恢复路径：三个键任一异常/缺失 = 取默认开；素材缺失 = 只出台词；`play_once` 自带「名字不在素材库就失败」守卫，出演面失败只降不炸 |
+| 不做 | 不新增一级能力域、不加控件类型、不加 QSS 令牌（复用 `ToggleSwitch`/`SettingRow`）；不动 `feature_activation`（可爱互动属于核心交互面，不是可停用模块）；不逐宠存一份开关 |
+
+准出对应：
+
+1. **契约**：键、默认值、归属、依赖（事件优先级如实披露）、保存与生效时机、迁移
+   （3 个全新键，无旧键/旧入口/旧别名需要去向）逐条见上表。失败路径不新增：三键
+   写串了类型由 `_bool_or_default` 收敛，`None`/缺失取默认开。
+2. **TDD**：新增 5 个测试文件共 72 例（`test_cute_touch.py` 26 例纯判据 seam，含
+   「搬走不算摸」「手抖不算摸」「新鲜度过期」三条负例与默认值对齐/`flag_on` 回落两条；
+   `test_pet_cute_touch_window.py`
+   12 例真实 `PetWindow` + 合成鼠标事件；`test_sprite_cute_touch.py` 19 例含双 sprite
+   会话隔离与 `forget` 注销；`test_overlay_cute_touch.py` 6 例走真实 `ShellOverlayWindow`
+   事件链；`test_cute_touch_menu_settings.py` 9 例菜单+设置页双入口）。先红证据：
+   判据未实现时 23 例全红，菜单/设置未接线时 9 例全红；默认值对齐用例在首版
+   `get(key, False)` 下红、`flag_on` 落地后绿；缺哈欠素材降级两条用例在把
+   `YAWN_LINES` 临时置空后**双双变红**（消融证明它们测的是新行为）。既有契约快照随本刀更新：
+   `test_menu_layout`（注册 id 集 + `pet_controls` 标签序列）、`test_settings_interaction_tabs`
+   （`section_titles("click")` 加「可爱互动」）、`test_config_schema`（reload 白名单）、
+   `test_feature_modules_gating`（`cute_touch` 进 `CORE_MENU_ACTION_IDS`）、
+   `test_settings_slot_config_route`（`main_only` 清单）、
+   `test_architecture`（`MODERN_SETTINGS_DIALOG_PY_LINE_BUDGET` 按实测校准）。
+3. **布局与可访问性**：三个控件都是既有 `ToggleSwitch` + `SettingRow`（无新 QSS）；
+   菜单三行 `setCheckable(True)`，勾选态从配置初值来，且不挂 `closeOnTrigger`
+   （勾完一项还要接着看下一项）；行说明按 `heightForWidth` 增高，720×500 下不横向
+   裁切（沿用 `test_settings_page_guide` 的宽度档判据）；`SECTION_GUIDE` 必须给「可爱
+   互动」组一句描述，否则覆盖率守卫变红——这是机器门，不是自觉。
+4. **跨平台**：产品代码无平台分支（判据是标准库数学 + Qt 通用事件）。三端共享同一批
+   键、默认值与保存语义；真实 GUI 验收在本机 Linux（`xcb`，DP-4 2560×1600 + HDMI-0
+   1920×1080 双屏）完成，Windows / macOS 由既有 offscreen 与 CI 覆盖、**未在本机实跑**
+   （不推断），见交付报告 §五。
+5. **视觉与文档**：本记录即变更记录；交付证据见
+   [`PR-REPORT-CUTE-INTERACTIONS-2026-11-03.md`](PR-REPORT-CUTE-INTERACTIONS-2026-11-03.md)
+   （逐文件说明 / 实测性能 / 实机运行记录）并在 [`INDEX.md`](INDEX.md) 的「PR 报告存档」登记。
+   `CONTEXT.md` 无新一级概念；三条链的语义口径写在 `pet/cute_touch.py` 的模块 docstring
+   与设置页文案里。
+
 ### 2026-10-21 — 新增一级域「功能」（功能模块启用/停用卡片，staged 语义）
 
 本刀**新增 1 个一级能力域与 1 个持久设置的可见入口**（`feature_activation` 键与迁移

@@ -179,7 +179,7 @@ def test_sections_keep_their_titles_inside_the_tabs(dialog):
             for section in tabs.stack.currentWidget().findChildren(SettingsSection)
         ]
 
-    assert section_titles("click") == ["输入", "点击反馈"]
+    assert section_titles("click") == ["输入", "点击反馈", "可爱互动"]
     assert section_titles("self_talk") == ["自言自语"]
     assert section_titles("weather") == ["天气"]
     assert section_titles("divination") == ["抽签"]

@@ -99,6 +99,9 @@ _ROW_DEFAULT_PATHS: dict[str, str | tuple[str, float]] = {
     "click_self_talk_speak": "self_talk_speak_enabled",
     "click_self_talk_precache": "self_talk_voice_precache_enabled",
     "golden_spin_click": "golden_spin_on_click",
+    "cute_pat": "cute_pat_enabled",
+    "cute_double_tap": "cute_double_tap_enabled",
+    "cute_sleepy": "cute_sleepy_enabled",
     "idle_low_fps": "idle_low_fps_enabled",
     # 桌宠
     "edge_probe": "edge_probe_enabled",

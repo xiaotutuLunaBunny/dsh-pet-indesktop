@@ -1220,6 +1220,12 @@ class Config:
             "golden_spin_on_click": False,  # 点击回应动画结束后自动接一段黄金回旋
             "golden_spin_direct": False,  # 点击触发黄金回旋时跳过点击动画，直接回旋并逐圈加速
             "edge_probe_enabled": False,  # 拖到屏幕左右边缘后自动进入探头姿态
+            # 可爱互动（默认开）：都是**加在既有反馈之上**的增量——普通拖拽/单击
+            # 的原有回应一字不改，只有识别出「在原地揉」「连点两下」「闲到犯困」
+            # 这三条新语义时才追加一段回应与台词。判据在 pet/cute_touch.py。
+            "cute_pat_enabled": True,  # 按住时来回抚摸 → 松手给一段「被撸」撒娇回应
+            "cute_double_tap_enabled": True,  # 短间隔连点两下 → 更热烈的专属回应
+            "cute_sleepy_enabled": True,  # 长时间没人碰 → 打哈欠、小憩；碰一下惊醒
             # 「回收内存」菜单动作（#210）：只作用于**别的**进程（自己/前台/自己
             # 的子进程/系统关键进程一律不碰，见 pet/memory_trim.py）。菜单动作类
             # 功能不进设置页，这两个键只存在于 config.json。
@@ -1574,6 +1580,9 @@ class Config:
             "golden_spin_on_click",
             "golden_spin_direct",
             "edge_probe_enabled",
+            "cute_pat_enabled",
+            "cute_double_tap_enabled",
+            "cute_sleepy_enabled",
             "mem_skip_foreground",
             "mem_min_size_mb",
             "balance_tier_labels_mode",
@@ -2062,6 +2071,10 @@ class Config:
         self.data["golden_spin_on_click"] = _bool_or_default(self.data.get("golden_spin_on_click"), False)
         self.data["golden_spin_direct"] = _bool_or_default(self.data.get("golden_spin_direct"), False)
         self.data["edge_probe_enabled"] = _bool_or_default(self.data.get("edge_probe_enabled"), False)
+        # 可爱互动三开关：同规防手改字符串布尔误开（bool("false") is True）。
+        # 默认值为 True，所以「没这个键」与「显式 true」同义，缺失不会让功能消失。
+        for _cute_key in ("cute_pat_enabled", "cute_double_tap_enabled", "cute_sleepy_enabled"):
+            self.data[_cute_key] = _bool_or_default(self.data.get(_cute_key), True)
         # 「回收内存」(#210)：布尔走 _bool_or_default 防字符串布尔误开；阈值夹到
         # [0, 8192]（上限与 pet/memory_trim.py::MIN_SIZE_MB_MAX 同值，由
         # test_memory_trim 的漂移断言钉住）——脏值直接打死 worker 线程不可接受，

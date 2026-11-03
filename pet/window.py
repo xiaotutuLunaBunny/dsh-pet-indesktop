@@ -3183,6 +3183,7 @@ class PetWindow(QWidget, WindowFeatureGateMixin):
             _vp = self._virtual_pos()
             self._phys_pos = [float(_vp.x()), float(_vp.y())]
             self._stop_physics()
+            self._effects_on_press()  # 可爱互动：作废上一把的抚摸往复
             self.setFocus(Qt.FocusReason.OtherFocusReason)
             self._update_interaction_hold()  # 左键按住 → 低优先级预热让路
             event.accept()
@@ -3262,6 +3263,9 @@ class PetWindow(QWidget, WindowFeatureGateMixin):
             # 跟手（保持抓起时的偏移）：只记录最新目标，由 ~120Hz timer 消费，
             # 同一显示帧内的中间位置丢弃，避免一次帧内多次 move + moveEvent 开销
             self._schedule_drag_move(g - self._grab_offset)
+        # 可爱互动「抚摸」判据要拖拽期间的指针水平采样：开关关着时控制器里
+        # 第一次配置读就返回，不为一个关着的功能记账。
+        self._effects_note_drag_motion(g.x())
         event.accept()
 
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802

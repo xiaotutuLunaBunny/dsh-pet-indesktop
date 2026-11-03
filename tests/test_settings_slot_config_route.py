@@ -551,7 +551,11 @@ def test_routed_keys_cover_the_runtime_per_slot_read_surface(tmp_path):
                       "dynamic_island", "context_menu_appearance",
                       # 每日一签：「互动 · 抽签」那三行是**进程级**键（签一天一支、
                       # 状态只有一份），子宠页改它同样只该落主配置。
-                      "divination_enabled", "divination_speak", "divination_hint"):
+                      "divination_enabled", "divination_speak", "divination_hint",
+                      # 可爱互动：抚摸/双击/犯困三个开关读的是同一份全局配置
+                      # （两个拓扑的运行期都热读），逐宠没有第二份真值。
+                      "cute_pat_enabled", "cute_double_tap_enabled",
+                      "cute_sleepy_enabled"):
         assert main_only not in settings_slot_config.SLOT_ROUTED_KEYS
 
 

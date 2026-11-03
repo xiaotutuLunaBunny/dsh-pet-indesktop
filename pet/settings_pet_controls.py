@@ -470,6 +470,17 @@ def build_pet_controls(host) -> None:
     host.golden_spin_direct_check.setChecked(bool(host.config.get("golden_spin_direct", False)))
     host.edge_probe_check = ToggleSwitch(host)
     host.edge_probe_check.setChecked(bool(host.config.get("edge_probe_enabled", False)))
+    # 可爱互动三开关（抚摸 / 双击 / 犯困）：都是**全局键**，两个拓扑的运行期都
+    # 热读同一份配置（legacy 走 CuteTouchController、overlay 走 SpriteCuteTouchWorld），
+    # 所以子宠页改的就是全桌宠的那一份——与「边缘探头」同口径。
+    host.cute_pat_check = ToggleSwitch(host)
+    host.cute_pat_check.setChecked(bool(host.config.get("cute_pat_enabled", True)))
+    host.cute_double_tap_check = ToggleSwitch(host)
+    host.cute_double_tap_check.setChecked(
+        bool(host.config.get("cute_double_tap_enabled", True))
+    )
+    host.cute_sleepy_check = ToggleSwitch(host)
+    host.cute_sleepy_check.setChecked(bool(host.config.get("cute_sleepy_enabled", True)))
     host.balance_refresh_spin = None
     host.balance_tier_mode_select = None
     host.balance_tier_peak_edit = None

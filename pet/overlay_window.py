@@ -909,6 +909,12 @@ class OverlayWindow(QWidget):
             event.ignore()  # 未命中：忽略（Windows 穿透轮询会把点击让给下层）
             return
         self._mouse_grab = target
+        # 按下通知（壳注入；未接线 = 无副作用）：可爱互动在这里作废上一把的抚摸
+        # 往复并认一次"用户碰了我"。放在拖拽闸门**之前**——锁定位/未按 SHIFT 的
+        # 按下同样是一次真实触摸（犯困中被点该醒），只是不许挪窝。
+        press_cb = getattr(self, "_press_cb", None)
+        if callable(press_cb):
+            press_cb(target)
         if self._press_drag_blocked(event):
             # 锁定位 / 未按 SHIFT（shift_drag）：不进拖拽 grab——不记按压锚点、
             # 不 on_press（点击候选不挪窝、不置拖拽态）。这里**不** event.ignore：
@@ -1007,6 +1013,11 @@ class OverlayWindow(QWidget):
         handover = getattr(self, "_handover_cb", None)
         if callable(handover) and self._drag_committed:
             handover(self._mouse_grab, global_pos)
+        # 拖拽中的指针采样（壳注入）：可爱互动靠它数"在原地揉了几下"。取**全局
+        # x**——跨屏移交后本窗坐标原点变了，全局口径才不会把换屏跳变读成一次折返。
+        motion_cb = getattr(self, "_drag_motion_cb", None)
+        if callable(motion_cb) and self._drag_committed:
+            motion_cb(self._mouse_grab, float(global_pos.x()))
         # grab 期间事件直达被按住的 sprite（光标移出/落到别的 sprite 上不换手）；
         # 坐标按 sprite **当前宿主窗**换算——跨窗移交后它已不在本窗坐标系里
         self._mouse_grab.on_move(self._sprite_local(event.position()))

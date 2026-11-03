@@ -667,6 +667,19 @@ def test_menu_routes_service_semantics(tmp_path, monkeypatch):
         probe = _require(menu, "边缘探头")
         probe.setChecked(True)
         assert config.get("edge_probe_enabled") is True
+        # 可爱互动三开关 → 同一条口径：facade 只写 config，可爱互动世界每次判定热读。
+        # 三个都从默认（开）关成关：勾一下就能同时证明"写进去了"和"世界当场读到"。
+        for label, key in (("来回抚摸", "cute_pat_enabled"),
+                           ("双击惊喜", "cute_double_tap_enabled"),
+                           ("犯困小憩", "cute_sleepy_enabled")):
+            switch = _require(menu, label)
+            assert switch.isChecked() is True, f"{label} 初值该跟随配置默认"
+            switch.setChecked(False)
+            assert config.get(key) is False, key
+        cute_world = shell._cute
+        assert (cute_world._flag("cute_pat_enabled"),
+                cute_world._flag("cute_double_tap_enabled"),
+                cute_world._flag("cute_sleepy_enabled")) == (False, False, False)
         # 显示本轮消费 → agent_cost_enabled（agent_link 结算时读）
         cost = _require(menu, "显示本轮消费")
         cost.setChecked(True)

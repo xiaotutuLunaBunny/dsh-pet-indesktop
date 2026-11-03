@@ -18,6 +18,7 @@ from PySide6.QtWidgets import QMenu
 
 from .. import autostart as autostart_mod
 from .. import catalog
+from .. import cute_touch as cute_touch_mod
 from .. import feature_activation
 from ..harness_launcher import launch_harness_gui
 from ..updater import QUARK_PAN_URL as QUARK_PAN_URL, REPO_URL as REPO_URL
@@ -1024,6 +1025,37 @@ def add_edge_probe(menu: QMenu, pet, *, icons: bool = True):
         lambda enabled, pet=pet: pet.set_edge_probe_enabled(enabled)
     )
     return action
+
+
+#: 可爱互动三开关：``(菜单文案, 配置键, 宿主写回方法名)``。
+#: 两个拓扑的宿主（``PetWindow`` / ``SpriteMenuFacade``）都实现这三个方法，
+#: 缺任何一个 = 该宿主没有这条能力，整组从菜单里退场（见
+#: :func:`add_cute_touch_menu`），不摆点了没反应的活开关。
+CUTE_TOUCH_SWITCHES = (
+    ("来回抚摸", "cute_pat_enabled", "set_cute_pat_enabled"),
+    ("双击惊喜", "cute_double_tap_enabled", "set_cute_double_tap_enabled"),
+    ("犯困小憩", "cute_sleepy_enabled", "set_cute_sleepy_enabled"),
+)
+
+
+def add_cute_touch_menu(menu: QMenu, pet, *, icons: bool = True):
+    """「可爱互动」子菜单：抚摸 / 双击 / 犯困三个开关。
+
+    为什么是一个 id 挂子菜单（同 ``add_quiet_mode_menu``）：用户自己编排过的布局
+    与菜单模板里只会出现 ``cute_touch`` 这一个 id，新增三个 id 对老布局不生效。
+
+    三行是**开关**不是命令，因此都不挂 ``closeOnTrigger``：勾完一项还要接着看下一项。
+    """
+    setters = [getattr(pet, name, None) for _label, _key, name in CUTE_TOUCH_SWITCHES]
+    if not all(callable(fn) for fn in setters):
+        return None
+    submenu = add_submenu(menu, "可爱互动", "interaction" if icons else None)
+    for (label, key, _name), setter in zip(CUTE_TOUCH_SWITCHES, setters):
+        action = add_action(submenu, label, None)
+        action.setCheckable(True)
+        action.setChecked(cute_touch_mod.flag_on(pet.cfg, key))
+        action.toggled.connect(lambda enabled, setter=setter: setter(enabled))
+    return submenu
 
 
 def _dialog_parent(pet):

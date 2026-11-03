@@ -31,6 +31,7 @@ from .shared import (
     add_autostart,
     add_balance,
     add_clear_spawned_pets,
+    add_cute_touch_menu,
     add_deepseek_web,
     add_drag_physics,
     add_edge_probe,
@@ -76,6 +77,7 @@ ACTION_LABELS = {
     "return_corner": "回到右下角", "hide_pet": "隐藏桌宠",
     "spawn_pet": "生小肥鱼", "clear_spawned_pets": "退出子肥鱼",
     "golden_spin": "黄金回旋", "edge_probe": "边缘探头",
+    "cute_touch": "可爱互动",
     "music": "音乐", "music_pause": "暂停 / 播放", "music_next": "切歌",
     "music_prev": "上一首",
     "music_quit": "退出音乐模式", "music_open_netease": "打开网易云并播放",
@@ -111,6 +113,7 @@ ACTION_ICONS = {
     "return_corner": "corner", "hide_pet": "hide",
     "spawn_pet": "spawn", "clear_spawned_pets": "clear",
     "golden_spin": "play", "edge_probe": "corner",
+    "cute_touch": "interaction",
     "music_next": "play", "music_prev": "play", "music_quit": "stop", "agent_cost": "balance",
     "music": "play", "music_pause": "pause", "music_open_netease": "play",
     "music_open_qqmusic": "play", "music_open_kugou": "play",
@@ -350,6 +353,9 @@ class MenuActionRegistry:
                 _callback_available("trigger_golden_spin"),
             ),
             "edge_probe": MenuActionSpec(add_edge_probe),
+            # 可爱互动三开关挂在**一个** id 上（子菜单由 builder 现场搭）：老布局
+            # 里凭空多出三个 id 不会落位，一个 id 才随「桌宠控制」一起迁移。
+            "cute_touch": MenuActionSpec(add_cute_touch_menu),
             "quick_launch": MenuActionSpec(
                 lambda menu, pet: add_quick_launch_menu(menu, pet.cfg),
                 enabled=lambda pet: bool(configured_quick_apps(pet.cfg)),

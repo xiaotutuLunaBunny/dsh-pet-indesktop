@@ -336,6 +336,7 @@ def test_missing_user_layout_resolves_versioned_default():
         "music_open_soda",
         "golden_spin",
         "edge_probe",
+        "cute_touch",
         "quick_launch",
         "balance",
         "harness",
@@ -597,6 +598,8 @@ def test_default_layout_populates_real_qmenu_hierarchy(monkeypatch):
         "显示本轮消费",
         "黄金回旋",
         "边缘探头",
+        # 可爱互动是一个 id 挂三个开关子菜单（抚摸 / 双击 / 犯困）
+        "可爱互动",
     ]
     tools = next(action.menu() for action in menu.actions() if action.text() == "工具与帮助")
     expected_tools = [

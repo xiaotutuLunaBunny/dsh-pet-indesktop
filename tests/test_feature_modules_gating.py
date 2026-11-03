@@ -2307,6 +2307,9 @@ def test_every_action_and_key_has_single_owner():
 #: 「漏登记 = 永不被门控」，这条守卫让它立刻红。改这份名单要带着理由改。
 CORE_MENU_ACTION_IDS = frozenset({
     "animations_hub", "autostart", "character", "check_update", "clear_spawned_pets",
+    # 可爱互动（抚摸 / 双击 / 犯困）与 edge_probe / golden_spin / drag_physics 同族：
+    # 触摸本身的反馈，不是可停用的功能模块，因此永远不被门控。
+    "cute_touch",
     "deepseek_web", "drag_physics", "edge_probe", "github_project", "golden_spin",
     "hide_pet", "modern_settings", "no_move", "ojingjing", "on_top", "playback_speed",
     "quark_download", "quiet_mode", "quit", "return_corner", "size", "spawn_pet",

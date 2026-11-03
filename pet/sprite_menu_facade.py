@@ -23,6 +23,7 @@
     trigger_golden_spin / look_at_screen / rename_character   → 壳的 sprite 等价实现（作用被点 sprite）
     install_music_lyric / _music_lyric                        → 壳的音乐（歌词）宿主
     set_edge_probe_enabled                                    → config（探头世界每 tick 热读）
+    set_cute_{pat,double_tap,sleepy}_enabled                   → config（可爱互动世界每次判定热读）
 
 4.2c D13：菜单作用对象 = 右键命中的那一只（``sprite`` 参数）。设置入口按它
 自己的 config 身份传 ``--instance``（子肥鱼 = slot-N），「退出这只」接
@@ -571,6 +572,28 @@ class SpriteMenuFacade:
         """
         self.cfg.set("edge_probe_enabled", bool(on))
         self._save()
+
+    # ---------------------------------------------------------------- 可爱互动三开关
+    def _set_cute_flag(self, key: str, on: bool) -> None:
+        """可爱互动开关：只写 config 键。
+
+        等价性（同 :meth:`set_edge_probe_enabled` 的口径）：sprite 世界的可爱互动
+        （``sprite_cute_touch``）每次判定前热读同一个键，所以直写配置即等价、立即
+        生效——窗口版 ``_set_cute_flag`` 额外那次 ``sync_enabled()`` 只负责
+        「犯困关掉时停掉常驻节拍」，而 sprite 侧的节拍挂在宿主 tick 链上，
+        没有需要单独停的 QTimer。
+        """
+        self.cfg.set(key, bool(on))
+        self._save()
+
+    def set_cute_pat_enabled(self, on: bool) -> None:
+        self._set_cute_flag("cute_pat_enabled", on)
+
+    def set_cute_double_tap_enabled(self, on: bool) -> None:
+        self._set_cute_flag("cute_double_tap_enabled", on)
+
+    def set_cute_sleepy_enabled(self, on: bool) -> None:
+        self._set_cute_flag("cute_sleepy_enabled", on)
 
     # ---------------------------------------------------------------- 角色/设置/退出
     def request_switch_character(self, character_id: str) -> None:

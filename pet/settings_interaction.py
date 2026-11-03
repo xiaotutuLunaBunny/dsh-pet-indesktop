@@ -112,6 +112,38 @@ def build_click_rows(dialog) -> list[SettingRow]:
     return rows
 
 
+def build_cute_rows(dialog) -> list[SettingRow]:
+    """「可爱互动」组的行：来回抚摸 / 连点两下 / 闲下来犯困三个开关。
+
+    三条都是**追加**在既有交互之上的呈现，不是替代：普通点击、拖拽物理、黄金回旋
+    各有自己的开关与判据。文案里写清互相让位的那一条（双击 vs 点击回旋），否则用户
+    开了两个、只看到一个生效会当成 bug。
+    """
+    return [
+        SettingRow(
+            "cute_pat",
+            "来回抚摸",
+            "按住桌宠后左右来回搓（至少两个来回），松手时给一段「被撸」的撒娇回应并配一句话；"
+            "慢速大幅拖动、单向拖拽不算抚摸。素材里没有对应的动画时只说话，不硬演。",
+            dialog.cute_pat_check,
+        ),
+        SettingRow(
+            "cute_double_tap",
+            "双击惊喜",
+            "半秒内连点两下，第二下不再走普通点击，改播一段更热烈的专属回应并补一句话。"
+            "与「点击触发黄金回旋」互斥：那边开着时，连续点击用来累计旋转圈数，本项让位。",
+            dialog.cute_double_tap_check,
+        ),
+        SettingRow(
+            "cute_sleepy",
+            "犯困小憩",
+            "一段时间没人碰会先打哈欠、再原地小憩；碰它一下当场惊醒。"
+            "唱歌、Agent 联动动画等正在播时不插队，也不会打断它们。",
+            dialog.cute_sleepy_check,
+        ),
+    ]
+
+
 def build_self_talk_rows(dialog) -> list[SettingRow]:
     """「自言自语」组的行（节奏 / 显示时间 / 台词 / 配图）。
 
@@ -176,6 +208,7 @@ def build_interaction_domain(dialog) -> QWidget:
                     ],
                 ),
                 ("点击反馈", build_click_rows(dialog)),
+                ("可爱互动", build_cute_rows(dialog)),
             ],
         ),
     )

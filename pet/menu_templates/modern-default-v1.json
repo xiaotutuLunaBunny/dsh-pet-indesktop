@@ -42,7 +42,8 @@
         {"type": "action", "id": "clear_spawned_pets", "visible": true},
         {"type": "action", "id": "agent_cost", "visible": true},
         {"type": "action", "id": "golden_spin", "visible": true},
-        {"type": "action", "id": "edge_probe", "visible": true}
+        {"type": "action", "id": "edge_probe", "visible": true},
+        {"type": "action", "id": "cute_touch", "visible": true}
       ]
     },
     {"type": "action", "id": "quick_launch", "visible": true, "section": "pet"},

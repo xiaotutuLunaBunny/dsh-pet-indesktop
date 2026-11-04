@@ -889,6 +889,14 @@ class ShellOverlayWindow(OverlayWindow):
             cute = self._cute_of(grab)
             if cute is not None and cute.on_sprite_clicked(grab):
                 return
+            # 复杂互动增补·摸头热区：落在头顶时在普通点击反馈之上**追加**一次
+            # 专属回应（增量，不消费这一下，Q 弹/点击动画/台词/音效照旧）。
+            # 坐标是相对该 sprite 左上角的局部值。
+            extra = getattr(self, "cute_extra", None)
+            if extra is not None:
+                _p = event.position()
+                extra.on_sprite_clicked(
+                    grab, _p.x() - grab.pos.x(), _p.y() - grab.pos.y())
             clicked = behavior.on_sprite_clicked(grab)
             squash = getattr(grab, "squash", None)
             if callable(squash):
@@ -1231,6 +1239,10 @@ class OverlayShell(QObject):
         self._quick_chat = None
         self._quick_chat_resolved = False
         self._quick_chat_cls = None
+        # 复杂互动增补·小跟班「心心」的跟班窗推进器（懒建，同音乐宿主口径）；
+        # 整窗隐藏时收起、恢复显示时按此前的活跃态重新召唤（见 set_pet_visible）。
+        self._companion = None
+        self._companion_active = False
         self._build()
         self._wire_screen_signals()
         self._install_session_watcher()
@@ -1545,7 +1557,20 @@ class OverlayShell(QObject):
         host.cute = create_cute_touch_world(
             self._config, play=self._cute_play, say=self._cute_say,
             busy=self._cute_busy)
-        host.extras = [host.probe, host.throw_egg, host.cute]
+        # 复杂互动增补（摸头/视线/抛掷/喂食/心情）：与可爱互动同构的一世界。几何/
+        # 素材名/状态路径全部经回调取，世界本体不 import shell/Qt widget；碰壁事件由
+        # 物理控制器即时回调，起飞/落地由世界 tick 观测 thrown 变迁。排在可爱互动
+        # **之前**（cute 仍占 extras 末位，与三链接线契约一致）：两世界都只读物理结算
+        # 后的 sprite 状态、互不覆盖对方发起的动画，次序对语义无影响。
+        from .sprite_cute_extra import create_cute_extra_world
+        host.cute_extra = create_cute_extra_world(
+            self._config, play=self._cute_play, say=self._cute_say,
+            busy=self._cute_busy, known_names=self._sprite_known_names,
+            head_box=self._sprite_head_box,
+            cursor_x=self._cursor_global_x, pet_center_x=self._sprite_center_global_x,
+            state_path=self._sprite_state_path, notify=self._on_pet_event)
+        host.physics.on_bounce = self._on_sprite_physics_bounce
+        host.extras = [host.probe, host.throw_egg, host.cute_extra, host.cute]
         self._wire_host_overlay(host, host.overlay)
         self._connect_host_screen(host)
         self._bind_feeding(host)
@@ -1554,6 +1579,7 @@ class OverlayShell(QObject):
         """把壳层的窗口回调挂到该宿主的 overlay 上（新建与换屏共用一份清单）。"""
         overlay.edge_probe = host.probe
         overlay.cute = host.cute
+        overlay.cute_extra = host.cute_extra
         # 可爱互动的两个采样入口（未接线的 overlay = 完全不记账）：按下开新会话、
         # 真拖拽中的指针 x 喂往复计数。
         overlay._press_cb = self._on_sprite_pressed
@@ -1662,6 +1688,120 @@ class OverlayShell(QObject):
         probe = getattr(self, "_link_anim_busy", None)
         return bool(probe()) if callable(probe) else False
 
+    # ------------------------------------------------- 复杂互动增补：壳侧取数面
+    # 下面这些方法都是给 ``sprite_cute_extra`` 世界当注入回调用的：几何 / 素材名 /
+    # 状态路径 / 全局光标 / 跟班事件全部经本壳取（世界本体不 import shell/Qt widget）。
+    def _sprite_known_names(self, sprite):
+        """这只 sprite 在播库里的素材名集合（摸头/抛掷/喂食候选按它降级）。"""
+        fn = getattr(getattr(sprite, "library", None), "names", None)
+        if not callable(fn):
+            return None
+        try:
+            return set(fn())
+        except Exception:
+            logging.debug("overlay: 取素材名集合失败", exc_info=True)
+            return None
+
+    def _sprite_head_box(self, sprite):
+        """这只 sprite 的头顶热区框（**在播库**的素材根，同 body_box 口径）。"""
+        lib = getattr(sprite, "library", None)
+        if lib is None:
+            return None
+        cid = str(getattr(lib, "character_id", "") or "")
+        try:
+            return catalog.character_head_box(cid, getattr(lib, "geometry_root", None))
+        except Exception:
+            logging.debug("overlay: 取头顶热区失败", exc_info=True)
+            return None
+
+    def _cursor_global_x(self) -> float:
+        """全局光标的 x（视线跟随采样用；取不到回 0.0，世界侧按开关决定是否记账）。"""
+        try:
+            from PySide6.QtGui import QCursor
+            return float(QCursor.pos().x())
+        except Exception:
+            return 0.0
+
+    def _sprite_center_global_x(self, sprite) -> float:
+        """该 sprite 身体框全局中心的 x（视线跟随的“宠在哪”基准）。"""
+        try:
+            rect = sprite_anchor_rect_global(sprite, self._sprite_origin(sprite))
+            return float(rect.center().x())
+        except Exception:
+            return 0.0
+
+    def _sprite_state_path(self, sprite):
+        """该 sprite 的心情持久化文件路径（逐 slot 一份；无目录 → None）。"""
+        config_dir = self._spawn_config_dir()
+        if not config_dir:
+            return None
+        slot = 0 if sprite is self.sprite else self._spawned_slots.get(sprite)
+        if slot is None:
+            slot = 0
+        return f"{config_dir}/cute-mood-slot-{slot}.json"
+
+    def _on_pet_event(self, event_name: str) -> None:
+        """世界报上来的关键事件（被摸/被甩/进食）→ 转给小跟班推进器。"""
+        runner = getattr(self, "_companion", None)
+        if runner is None:
+            return
+        handler = {
+            "pat": runner.on_pet_pat,
+            "throw": runner.on_pet_thrown,
+            "eating": runner.on_pet_eating,
+        }.get(str(event_name))
+        if not callable(handler):
+            return
+        try:
+            handler()
+        except Exception:
+            logging.debug("overlay: 跟班事件失败 %s", event_name, exc_info=True)
+
+    def _on_sprite_physics_bounce(self, sprite, speed: float) -> None:
+        """物理碰壁即时回调 → 该 sprite 所在宿主的增补世界（抛掷反应判据）。"""
+        host = self._host_of(sprite) or self._main_host
+        extra = getattr(host, "cute_extra", None) if host is not None else None
+        if extra is not None:
+            extra.on_physics_bounce(sprite, float(speed))
+
+    def _cute_extra_of_sprite(self, sprite):
+        """该 sprite 所在宿主的增补互动世界（事件入口的取数面，同 ``_cute_of_sprite``）。"""
+        host = self._host_of(sprite) or self._main_host
+        return getattr(host, "cute_extra", None) if host is not None else None
+
+    def _main_sprite_global_center(self):
+        """主宠身体框全局中心与“是否在动”（小跟班弹簧跟随的锚点）。"""
+        sprite = getattr(self, "sprite", None)
+        if sprite is None:
+            return (0.0, 0.0, False)
+        try:
+            rect = sprite_anchor_rect_global(sprite, self._sprite_origin(sprite))
+            center = rect.center()
+        except Exception:
+            return (0.0, 0.0, False)
+        moving = bool(self._dragging or self._physics_mode is not None)
+        return (float(center.x()), float(center.y()), moving)
+
+    # ------------------------------------------------- 复杂互动增补：菜单命令面
+    def feed_pet(self, food: str) -> None:
+        """投喂当前目标宠（菜单命令转发到它的增补世界；开关判据在世界侧）。"""
+        sprite = self.alert_target_sprite() or getattr(self, "sprite", None)
+        if sprite is None:
+            return
+        extra = self._cute_extra_of_sprite(sprite)
+        if extra is not None:
+            extra.feed(str(food), sprite)
+
+    def toggle_companion(self) -> None:
+        """召唤/收起小跟班「心心」（一张独立跟随透明小窗，懒建推进器）。"""
+        from .cute_companion_window import CompanionRunner
+
+        if self._companion is None:
+            self._companion = CompanionRunner(
+                self._config, self._main_sprite_global_center)
+        self._companion.toggle()
+        self._companion_active = bool(self._companion.active)
+
     def _wire_sprite_removed_hooks(self, overlay, host=None) -> None:
         """挂 sprite-removed 四条注销监听（``_build`` 与宿主换屏共用）。
 
@@ -1677,6 +1817,8 @@ class OverlayShell(QObject):
         overlay.add_sprite_removed_listener(host.probe.forget)
         overlay.add_sprite_removed_listener(host.throw_egg.forget)
         overlay.add_sprite_removed_listener(host.cute.forget)
+        if getattr(host, "cute_extra", None) is not None:
+            overlay.add_sprite_removed_listener(host.cute_extra.forget)
 
     def _create_main_library(self):
         """per-pet MovieLibrary（T3）；角色素材缺失回退默认角色（口径同
@@ -4335,6 +4477,8 @@ class OverlayShell(QObject):
         self._run_exit_step('持久化窗口位置', self.save_position)
         self._run_exit_step('持久化子宠位置', self.save_spawned_positions)
         self._run_exit_step('停 overlay 驱动', self._stop_all_hosts)
+        # 复杂互动增补：逐宿主把心情强制落盘 + 收起跟班窗（退出必做，不拖垮后续步骤）
+        self._run_exit_step('落盘增补互动状态', self._shutdown_cute_extra)
         # 主库显式 shutdown（缺陷 14）：shutdown 内部已含 pause_warm 与在飞供给
         # 取消；无 shutdown 面的库退回只停预热（旧行为）。
         self._shutdown_library(getattr(self, "lib", None), "主肥鱼")
@@ -4343,6 +4487,16 @@ class OverlayShell(QObject):
         # 活线程还会被一起析构（Qt fatal）。逐库显式取消（口径同 _on_session_end
         # 的逐库 stop_all_clips）。
         self._run_exit_step('取消在飞帧序列供给', self._cancel_frameseq_provisions)
+
+    def _shutdown_cute_extra(self) -> None:
+        """退出收口：逐宿主增补世界把心情落盘（绕过节流）+ 收起跟班小窗。"""
+        for host in self._hosts:
+            extra = getattr(host, "cute_extra", None)
+            if extra is not None:
+                extra.shutdown()
+        companion = getattr(self, "_companion", None)
+        if companion is not None:
+            companion.close()
 
     def _cancel_frameseq_provisions(self) -> None:
         """取消本路径各库的在飞帧序列供给线程（退出/会话结束收口，issue #111）。
@@ -6615,6 +6769,12 @@ class OverlayShell(QObject):
                     host.probe.resume()
                 if host.cute is not None:
                     host.cute.resume()
+                if getattr(host, "cute_extra", None) is not None:
+                    host.cute_extra.resume()
+            # 整窗隐藏收起了跟班窗，恢复显示时按此前的活跃态重新召唤
+            if getattr(self, "_companion_active", False) and self._companion is not None:
+                if not self._companion.active:
+                    self._companion.toggle()
             if self._alert_current is not None:
                 # 队列提醒（含已迁移到子宠的）整窗恢复也走承载宠漏斗：legacy
                 # `_sticky_*` 重挂会把同一条提醒在"当前目标"上再挂一份
@@ -6647,6 +6807,12 @@ class OverlayShell(QObject):
                     host.probe.pause()
                 if host.cute is not None:
                     host.cute.pause()
+                if getattr(host, "cute_extra", None) is not None:
+                    host.cute_extra.pause()
+            # 跟班窗是置顶 Tool 窗，不随 overlay 隐藏：主宠隐藏时一并收起
+            # （_companion_active 仍为真，恢复显示时重新召唤）
+            if self._companion is not None and self._companion.active:
+                self._companion.close()
             self._pause_shared_subsystems()
             self._set_all_clips_paused(True)
             self._pause_warm_all()

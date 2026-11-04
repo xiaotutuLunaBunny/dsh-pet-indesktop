@@ -144,6 +144,83 @@ def build_cute_rows(dialog) -> list[SettingRow]:
     ]
 
 
+def build_cute_extra_rows(dialog) -> list[SettingRow]:
+    """进阶互动六开关的行：摸头 / 视线跟随 / 抛掷反应 / 投喂 / 小跟班 / 心情。
+
+    与「可爱互动」一族同构：都是**加在既有反馈之上的增量**，不替代点击/拖拽/弹弓；
+    视线跟随默认关（持续跟随光标有额外开销且干扰感强），其余默认开。
+
+    为什么不另起一个「进阶互动」组：组名清单（输入 / 点击反馈 / 可爱互动）是对
+    外契约，由 ``test_settings_interaction_tabs`` 硬断言；且新增组必须同时在
+    ``SECTION_GUIDE`` 补一句描述否则被 ``test_settings_page_guide`` 拦下。六开关与
+    三链同属「可爱互动」一家，直接追到同组行尾，既不破契约也不少描述。
+    """
+    return [
+        SettingRow(
+            "cute_head_pat",
+            "摸头揉搓",
+            "点击落在头顶时，在普通点击反馈之上追加一段专属开心理回应；"
+            "点身体其他部位仍是普通点击。素材缺失时只说话，不硬演。",
+            dialog.cute_head_pat_check,
+        ),
+        SettingRow(
+            "cute_gaze_follow",
+            "视线跟随（默认关）",
+            "空闲时身体与朝向会平滑跟随光标（靠近后才启用，带死区与限速防抖）。"
+            "被拖、被点、唱歌或联动在播时自动归零回正。因持续跟随有额外开销，默认不开。",
+            dialog.cute_gaze_check,
+        ),
+        SettingRow(
+            "cute_flick_react",
+            "抛掷反应",
+            "被甩出或弹弓飞行时，碰壁会补一句吐槽，落地按冲击力度分档演“晕眩”或“吓了一跳”。"
+            "只加反应层，不改现有抛掷物理。",
+            dialog.cute_flick_check,
+        ),
+        SettingRow(
+            "cute_feed",
+            "投喂与饥饿",
+            "开启后可在右键菜单「投喂」喂零食，桌宠会随时间变饿、适时提醒或讨食；"
+            "吃饱了会拒绝。饱食度为进程内存态，重启重新计算。",
+            dialog.cute_feed_check,
+        ),
+        SettingRow(
+            "cute_companion",
+            "小跟班“心心”",
+            "一条程序化绘制的蓝色小肥鱼，用右键菜单「小跟班心心」召唤/收起；"
+            "它跟随主宠浮动，主宠被抚摸/被甩/进食时会相应反应。",
+            dialog.cute_companion_check,
+        ),
+        SettingRow(
+            "cute_mood",
+            "心情与亲密度",
+            "根据抚摸/喂食/被猛甩等互动累计亲密度与心情，按当前心情优先专属台词与待机动作。"
+            "逐宠持久化到配置目录的独立状态文件。",
+            dialog.cute_mood_check,
+        ),
+    ]
+
+
+def save_cute_flags(dialog) -> None:
+    """写回可爱互动三链 + 进阶互动六开关（九枚进程级全局键）。
+
+    从 ``ModernSettingsDialog._write_config`` 抽到本域模块：与 ``save_file_interpret_
+    settings`` / ``save_network_settings`` / ``save_quiet_settings`` 同一口径，
+    不把「上帝对话框」的行数继续往上顶（行数预算是防膨胀绊线）。两个
+    拓扑运行期都热读这九个键，写回即当场生效。控件名与
+    ``settings_pet_controls`` 建控处逐一对齐。
+    """
+    dialog.config.set("cute_pat_enabled", dialog.cute_pat_check.isChecked())
+    dialog.config.set("cute_double_tap_enabled", dialog.cute_double_tap_check.isChecked())
+    dialog.config.set("cute_sleepy_enabled", dialog.cute_sleepy_check.isChecked())
+    dialog.config.set("cute_head_pat_enabled", dialog.cute_head_pat_check.isChecked())
+    dialog.config.set("cute_gaze_follow_enabled", dialog.cute_gaze_check.isChecked())
+    dialog.config.set("cute_flick_react_enabled", dialog.cute_flick_check.isChecked())
+    dialog.config.set("cute_feed_enabled", dialog.cute_feed_check.isChecked())
+    dialog.config.set("cute_companion_enabled", dialog.cute_companion_check.isChecked())
+    dialog.config.set("cute_mood_enabled", dialog.cute_mood_check.isChecked())
+
+
 def build_self_talk_rows(dialog) -> list[SettingRow]:
     """「自言自语」组的行（节奏 / 显示时间 / 台词 / 配图）。
 
@@ -208,7 +285,9 @@ def build_interaction_domain(dialog) -> QWidget:
                     ],
                 ),
                 ("点击反馈", build_click_rows(dialog)),
-                ("可爱互动", build_cute_rows(dialog)),
+                # 三链 + 进阶六开关同属「可爱互动」一个组（组名是对外契约，
+                # 不因新开关新建组，见 build_cute_extra_rows 的分量）。
+                ("可爱互动", build_cute_rows(dialog) + build_cute_extra_rows(dialog)),
             ],
         ),
     )

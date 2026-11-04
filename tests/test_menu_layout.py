@@ -336,6 +336,9 @@ def test_missing_user_layout_resolves_versioned_default():
         "music_open_soda",
         "golden_spin",
         "edge_probe",
+        "cute_advanced",
+        "feed",
+        "companion_toggle",
         "cute_touch",
         "quick_launch",
         "balance",
@@ -598,7 +601,13 @@ def test_default_layout_populates_real_qmenu_hierarchy(monkeypatch):
         "显示本轮消费",
         "黄金回旋",
         "边缘探头",
-        # 可爱互动是一个 id 挂三个开关子菜单（抚摸 / 双击 / 犯困）
+        # 进阶互动一个 id 挂四个开关子菜单（摸头 / 视线 / 跟班 / 心情）
+        "进阶互动",
+        # 投喂一个 id 挂四个食物命令子菜单
+        "投喂",
+        # 小跟班是一个开关命令
+        "小跟班“心心”",
+        # 可爱互动是一个 id 挂三个开关子菜单（抚摸 / 双击 / 犯困）——恒在末位
         "可爱互动",
     ]
     tools = next(action.menu() for action in menu.actions() if action.text() == "工具与帮助")

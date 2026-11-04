@@ -595,6 +595,51 @@ class SpriteMenuFacade:
     def set_cute_sleepy_enabled(self, on: bool) -> None:
         self._set_cute_flag("cute_sleepy_enabled", on)
 
+    # ------------------------------------------------------------ 复杂互动增补六开关
+    def _set_cute_extra_flag(self, key: str, on: bool) -> None:
+        """增补六开关：只写 config 键（与 :meth:`_set_cute_flag` 同口径）。
+
+        ``sprite_cute_extra`` 世界每次判定前热读同一个键（见其 ``_flag``），直写
+        配置即等价、立即生效；sprite 侧节拍挂在宿主 tick 链上，无需单独停表。
+        """
+        self.cfg.set(key, bool(on))
+        self._save()
+
+    def set_cute_head_pat_enabled(self, on: bool) -> None:
+        self._set_cute_extra_flag("cute_head_pat_enabled", on)
+
+    def set_cute_gaze_follow_enabled(self, on: bool) -> None:
+        self._set_cute_extra_flag("cute_gaze_follow_enabled", on)
+
+    def set_cute_flick_react_enabled(self, on: bool) -> None:
+        self._set_cute_extra_flag("cute_flick_react_enabled", on)
+
+    def set_cute_feed_enabled(self, on: bool) -> None:
+        self._set_cute_extra_flag("cute_feed_enabled", on)
+
+    def set_cute_companion_enabled(self, on: bool) -> None:
+        self._set_cute_extra_flag("cute_companion_enabled", on)
+
+    def set_cute_mood_enabled(self, on: bool) -> None:
+        self._set_cute_extra_flag("cute_mood_enabled", on)
+
+    # ------------------------------------------------------------ 增补互动菜单命令
+    def on_feed(self, food: str) -> None:
+        """「投喂」命令：转发到壳（壳按当前目标宠落到它的增补世界）。"""
+        fn = getattr(self._shell, "feed_pet", None)
+        if callable(fn):
+            fn(str(food))
+
+    def on_companion_toggle(self) -> None:
+        """「召唤/收起小跟班」命令：转发到壳。"""
+        fn = getattr(self._shell, "toggle_companion", None)
+        if callable(fn):
+            fn()
+
+    def companion_active(self) -> bool:
+        """小跟班窗是否已召唤（菜单开关行勾选态）。"""
+        return bool(getattr(self._shell, "_companion_active", False))
+
     # ---------------------------------------------------------------- 角色/设置/退出
     def request_switch_character(self, character_id: str) -> None:
         """「切换角色」：作用 = **被点的那一只**（旧版一窗一宠只切本窗）。

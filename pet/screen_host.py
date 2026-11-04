@@ -48,6 +48,7 @@ class ScreenHost:
         self.probe = None
         self.throw_egg = None
         self.cute = None
+        self.cute_extra = None
         self.feeding = None
         # overlay 反查宿主：驱动器的分组仿真与鼠标路由都从这里取
         overlay.host = self

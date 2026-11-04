@@ -55,6 +55,7 @@ class WindowFeatureGateMixin:
     _edge_probe: Any = None
     _throw_egg: Any = None
     _cute: Any = None
+    _cute_extra: Any = None
     _music_lyric: Any = None
 
     # ------------------------------------------------------------ 判定
@@ -151,6 +152,10 @@ class WindowFeatureGateMixin:
             from .window_cute_touch import CuteTouchController
             self._cute = CuteTouchController(self)
             self._cute.sync_enabled()
+        if self._cute_extra is None:
+            from .window_cute_extra import CuteExtraController
+            self._cute_extra = CuteExtraController(self)
+            self._cute_extra.sync_enabled()
         return self
 
     # ------------------------------------------------------------ 歌词显示
@@ -257,6 +262,61 @@ class WindowFeatureGateMixin:
     def set_cute_sleepy_enabled(self, on: bool) -> None:
         self._set_cute_flag("cute_sleepy_enabled", on)
 
+    # ------------------------------------------------------------ 复杂互动增补六开关
+    def _set_cute_extra_flag(self, key: str, on: bool) -> None:
+        """复杂互动增补六开关的共同写入口：写配置 + 落盘 + 同步控制器。
+
+        与 ``_set_cute_flag`` 同一手法：各链判定都是**现读配置**（热改即时生效），
+        这里的 sync 只负责「全部关掉时把 1s 节拍停掉」这一件有常驻成本的事。
+        """
+        self._install_effect_services()
+        self.cfg.set(key, bool(on))
+        self.cfg.save()
+        self._cute_extra.sync_enabled()
+
+    def set_cute_head_pat_enabled(self, on: bool) -> None:
+        self._set_cute_extra_flag("cute_head_pat_enabled", on)
+
+    def set_cute_gaze_follow_enabled(self, on: bool) -> None:
+        self._set_cute_extra_flag("cute_gaze_follow_enabled", on)
+
+    def set_cute_flick_react_enabled(self, on: bool) -> None:
+        self._set_cute_extra_flag("cute_flick_react_enabled", on)
+
+    def set_cute_feed_enabled(self, on: bool) -> None:
+        self._set_cute_extra_flag("cute_feed_enabled", on)
+
+    def set_cute_companion_enabled(self, on: bool) -> None:
+        self._set_cute_extra_flag("cute_companion_enabled", on)
+
+    def set_cute_mood_enabled(self, on: bool) -> None:
+        self._set_cute_extra_flag("cute_mood_enabled", on)
+
+    # ------------------------------------------------------------ 增补交互动作入口
+    def feed_pet(self, food: str) -> None:
+        """菜单投喂入口：转发到增补控制器（开关关时控制器自身 no-op）。"""
+        self._install_effect_services()
+        self._cute_extra.feed(food)
+
+    def toggle_companion(self) -> None:
+        """菜单召唤/收起小跟班入口。"""
+        self._install_effect_services()
+        self._cute_extra.toggle_companion()
+
+    # -------------------------------------------------------- 菜单命令面（与 overlay facade 同名）
+    # context_menus 的建造器按 on_feed / on_companion_toggle / companion_active 找宿主能力，
+    # 两个拓扑（PetWindow / SpriteMenuFacade）都实现这一套同名面。
+    def on_feed(self, food: str) -> None:
+        self.feed_pet(food)
+
+    def on_companion_toggle(self) -> None:
+        self.toggle_companion()
+
+    def companion_active(self) -> bool:
+        """小跟班窗是否已召唤（菜单开关行的勾选态；未装配控制器 = 未召唤）。"""
+        extra = getattr(self, "_cute_extra", None)
+        return bool(extra.is_companion_active()) if extra is not None else False
+
     # ------------------------------------------------------------ 窗口钩子
     def _effects_probe_active(self) -> bool:
         return bool(getattr(self, "_edge_probe", None) and self._edge_probe.active)
@@ -299,11 +359,14 @@ class WindowFeatureGateMixin:
             return name
         return self._pick(idles)
 
-    def _effects_consume_click(self) -> bool:
+    def _effects_consume_click(self, local_pos: Any = None) -> bool:
         """点击事件先给效果层消费；边缘探头点击返回 True（普通点击不再触发）。
 
         可爱互动的双击连击也在这里收口：第一下照常返回 False（Q 弹 + 点击动画 +
         点击台词一律不变），只有短间隔内的第二下被消费并换成双击专属回应。
+
+        摸头热区是**增量**：落在头顶时只在普通点击反馈之上追加一次专属回应，
+        绝不消费这一下（返回 False），原有 Q 弹/点击动画/点击台词一字不改。
         """
         if self._effects_probe_active():
             self._edge_probe.on_clicked()
@@ -311,6 +374,12 @@ class WindowFeatureGateMixin:
         cute = getattr(self, "_cute", None)
         if cute is not None and cute.on_click():
             return True
+        extra = getattr(self, "_cute_extra", None)
+        if extra is not None and local_pos is not None:
+            try:
+                extra.on_click_head(float(local_pos.x()), float(local_pos.y()))
+            except Exception:
+                logging.getLogger(__name__).debug("摸头热区判定失败", exc_info=True)
         return False
 
     def _effects_on_press(self) -> None:
@@ -377,6 +446,9 @@ class WindowFeatureGateMixin:
         cute = getattr(self, "_cute", None)
         if cute is not None:
             cute.on_hidden()
+        extra = getattr(self, "_cute_extra", None)
+        if extra is not None:
+            extra.on_hidden()
         # 歌词轮询同属"不可见即零消耗"：隐藏期间停表，显示时由
         # _effects_on_shown → sync_music_lyric 按配置恢复。
         self.pause_music_lyric()
@@ -388,6 +460,9 @@ class WindowFeatureGateMixin:
         cute = getattr(self, "_cute", None)
         if cute is not None:
             cute.on_shown()
+        extra = getattr(self, "_cute_extra", None)
+        if extra is not None:
+            extra.on_shown()
         # 首次显示时若配置已开也在这里装上（sync_music_lyric 幂等）；
         # 隐藏期间用户可能刚改过开关，故恢复也要重读配置而不是无条件 start。
         self.sync_music_lyric()
@@ -435,6 +510,12 @@ class WindowFeatureGateMixin:
         except Exception:
             logging.getLogger(__name__).debug("会话结束时停止歌词轮询失败", exc_info=True)
         try:
+            extra = getattr(self, "_cute_extra", None)
+            if extra is not None:
+                extra.shutdown()
+        except Exception:
+            logging.getLogger(__name__).debug("会话结束时收口复杂互动失败", exc_info=True)
+        try:
             detach = getattr(self, "detach_decode_sessions", None)
             if callable(detach):
                 detach()
@@ -443,6 +524,25 @@ class WindowFeatureGateMixin:
 
     def _effects_skip_turn_facing(self) -> bool:
         return self._effects_probe_active()
+
+    # ------------------------------------------------------------ 抛掷物理反应钩子
+    def _effects_on_physics_enter(self) -> None:
+        """进入抛掷物理：重置 FlickReaction 的墙冷却与峰速记账（窗口采样转发）。"""
+        extra = getattr(self, "_cute_extra", None)
+        if extra is not None:
+            extra.on_physics_enter()
+
+    def _effects_on_physics_bounce(self, speed: float) -> None:
+        """物理 tick 碰壁（一次性新弹跳）：够格时吐槽一句。"""
+        extra = getattr(self, "_cute_extra", None)
+        if extra is not None:
+            extra.on_physics_bounce(float(speed))
+
+    def _effects_on_physics_rest(self) -> None:
+        """物理落地静止：分档出演晕头/受惊反应。"""
+        extra = getattr(self, "_cute_extra", None)
+        if extra is not None:
+            extra.on_physics_rest()
 
     # ------------------------------------------------------------ 同步
     def sync_optional_services(self) -> None:
@@ -458,4 +558,5 @@ class WindowFeatureGateMixin:
         self._install_effect_services()
         self._edge_probe.set_enabled(bool(self.cfg.get("edge_probe_enabled", False)))
         self._cute.sync_enabled()
+        self._cute_extra.sync_enabled()
         self.sync_music_lyric()

@@ -713,6 +713,54 @@ def test_menu_routes_service_semantics(tmp_path, monkeypatch):
         shell._delete_runtime_marker()
 
 
+def test_menu_cute_extra_switches_hot_read_and_command_routing(tmp_path, monkeypatch):
+    """复杂互动增补：菜单取消勾选 → 世界当场热读不到该键；投喂/跟班命令落到壳方法。
+
+    与三链开关（``test_menu_routes_service_semantics``）同一口径——facade 只写 config，
+    ``sprite_cute_extra`` 世界每次判定前热读同一个键。四枚开关逐行翻到「与默认相反」，
+    同时钉住两处：config 落库、世界 ``_flag`` 读到（视线跟随默认关，其余默认开）。
+    投喂子菜单每个食物、跟班开关各验证一次命令路由（作用对象在壳侧按目标宠解析）。
+    """
+    from pet import cute_feed
+
+    shell, _instance, config = _make_overlay(tmp_path)
+    feed_calls: list[str] = []
+    companion_calls: list[int] = []
+    try:
+        # 命令落点收口到记录器：投喂真走 feed_pet、跟班真走 toggle_companion，
+        # 但不建真实跟班窗（那是 QWidget，不在本 parity 测的职责面内）。
+        monkeypatch.setattr(shell, "feed_pet", lambda food: feed_calls.append(food))
+        monkeypatch.setattr(
+            shell, "toggle_companion",
+            lambda: companion_calls.append(len(companion_calls)))
+        menu = build_sprite_full_menu(shell)
+        world = shell._main_host.cute_extra
+        assert world is not None, "增补世界必须在建壳时装配好"
+        for label, key, default in (
+                ("摸头揉搓", "cute_head_pat_enabled", True),
+                ("视线跟随", "cute_gaze_follow_enabled", False),
+                ("小跟班", "cute_companion_enabled", True),
+                ("心情养成", "cute_mood_enabled", True)):
+            switch = _require(menu, label)
+            assert switch.isChecked() is default, f"{label} 初值该跟随配置默认"
+            flipped = not default
+            switch.setChecked(flipped)
+            assert config.get(key) is flipped, key
+            assert world._flag(key) is flipped, key
+        # 投喂子菜单：食物清单唯一来源是判据层，逐项点击 → 壳 feed_pet
+        feed = _require(menu, "投喂").menu()
+        foods = [a for a in feed.actions() if not a.isSeparator()]
+        assert [a.text() for a in foods] == list(cute_feed.FOODS)
+        foods[0].trigger()
+        assert feed_calls == [foods[0].text()]
+        # 小跟班召唤命令：勾选切换 → 壳 toggle_companion
+        companion = _require(menu, "小跟班“心心”")
+        companion.trigger()
+        assert len(companion_calls) == 1
+    finally:
+        shell._delete_runtime_marker()
+
+
 def test_menu_agent_link_rolls_back_when_manager_refuses(tmp_path):
     """set_enabled 返回 False（拒绝授权）→ 菜单勾选态回滚。"""
     shell, _instance, _config = _make_overlay(tmp_path)

@@ -83,6 +83,33 @@ recovery
 
 ## 变更记录
 
+### 2026-11-04 — 复杂互动增补：6 个全局开关键 + 「进阶互动」子菜单 + 两条新命令 id
+
+本刀在 2026-11-03 可爱互动三链**之上**再加六条增量链（摸头揉搓 / 视线跟随 / 抛掷反应 / 投喂饥饿 / 心情亲密度 / 小跟班「心心」），**新增 6 个持久键**（全部与 `cute_*` 同口径的进程级全局键），既有点击/拖拽/弹弓/可爱互动三链一字不改。每条链都是**只在识别出新语义时追加演出/台词**：关掉开关 = 回到改动前的行为，可当回归兜底。
+
+| 项 | 本刀口径 |
+|---|---|
+| 新增键（6） | `cute_head_pat_enabled`（开）/ `cute_gaze_follow_enabled`（**关**）/ `cute_flick_react_enabled`（开）/ `cute_feed_enabled`（开）/ `cute_companion_enabled`（开）/ `cute_mood_enabled`（开）。六个都是**全新键**：老配置没有→取默认；均进 reload 白名单（`test_config_schema` 快照）与 `normalize` 的 `_bool_or_default` 字符串布尔防护。**默认值的唯一声明处是 `pet/cute_extra.py::FLAG_DEFAULTS`**：`Config._initial_data`、两拓扑运行期热读（`_flag`）、菜单勾选初值与设置控件都经 `cute_extra.flag_on()` 读同一张表（与 11-03 同一条「配置/规范化/运行时缺省必须同一个值」红线，由 `test_cute_extra::test_flag_defaults_match_the_config_defaults` 逐键对 `Config._initial_data()` 钉死） |
+| 视线跟随为何默认**关** | 它是六键里唯一会**持续动身体/朝向**的一个（空闲时跟随光标），与“默认开着不打乱老用户行为”的准入默认相反：开着 = 身体会跟鼠标转，这是一类新的主动行为，所以默认关、由用户显式开启（其余五键默认开，因为都只在用户已发起的动作上追加一句台词/一段动画） |
+| 归属 | 「互动」域 → 既有页内标签「点击与音效」→ **既有组「可爱互动」里追加六行**（`settings_interaction.build_cute_extra_rows`）。**不另起一个「进阶互动」组**：组名清单（输入 / 点击反馈 / 可爱互动）是对外契约（`test_settings_interaction_tabs::test_sections_keep_their_titles_inside_the_tabs` 硬断 click 页 `section_titles`），新建组会破该红线且多一个需 `SECTION_GUIDE` 描述的组（`test_settings_page_guide` 覆盖率守卫）。准入复核同 11-03：是偏好 / 低频跨任务 / 默认值可靠 / 归属唯一 / 值得决策 / 契约完整；不开新一级域（行数不够门槛） |
+| 进程级 vs 逐宠 | 六键都**不在** `PER_SLOT_SETTING_KEYS` → 子宠设置页改它们由配置路由直写主 `config.json`，因此**不置灰**（与三链同口径）。但**心情/亲密度本身逐宠持久化**：写在独立状态文件 `<config_dir>/cute-mood-slot-N.json`（非 `config.json`、非 `mood_point`），因为它是养成状态不是偏好，按准入默认不准入设置页 |
+| 菜单落点 | 四个开关行挂**一个** id `cute_advanced`（「进阶互动」子菜单），同三链一个 id 的先例。**这是对计划 line 56「塞进 cute_touch 子菜单」的必要偏离**：`cute_touch` 子菜单恒为三项是对外接线契约（`test_cute_touch_menu_settings::test_menu_renders_three_checkable_switches` 断 `inner.actions() == CUTE_LABELS`、`test_cute_touch_is_registered_as_a_single_submenu_id` 断 `children[-1] == "cute_touch"`），往里追加会直接破红线。因此新增四个开关另起 `cute_advanced` 子菜单；`feed`（投喂子菜单）/ `companion_toggle`（小跟班开关命令）两个新命令 id 同样落在 `cute_touch` **之前**，保证三链子菜单仍居「桌宠控制」末位 |
+| 抛掷/投喂不单列开关 | `cute_flick_react` 与 `cute_feed` 不在菜单子菜单里（避免勾选负担），但都在设置页有行（六行全上）；它们跟随家族默认开。`cute_advanced` 子菜单只放 4 个高频开关（摸头 / 视线 / 跟班 / 心情） |
+| 依赖呈现 | `cute_companion_enabled` 与 `companion_toggle` 命令是“总闸 + 当场召唤”两层：开关关时跟班不再自动出场，但不拦用户手动召唤；反之召唤需要先满足开关。两拓扑都是**运行期热读**，无新增配置依赖 |
+| 保存时机 | 既有：随设置窗关闭的 `_write_config` 写回，不新增保存路径。九枚 cute 键（三链旧 + 增补新）的写回抽到 `settings_interaction.save_cute_flags(dialog)` 一处，对话框只留一行委托（为了让 `modern_settings_dialog.py` 回到行数预算）；运行期两拓扑都**热读**这些键（legacy `WindowCuteExtra`、overlay `SpriteCuteExtraWorld._flag`）→ 保存即当场生效。菜单行的 `toggled` 直写同一批键 |
+| 搜索 / 默认标记 | 六行行键与顶层配置键同名 → 走 `settings_default_marks` 的“同名回落”，进「已修改」标记与单项重置覆盖面（视线跟随行标“默认：关”，其余“默认：开”）；搜「摸头」「视线」「喂食」「小跟班」「心情」都命中并自动切到「点击与音效」标签 |
+| 常驻成本 | 视线跟随与投喂饥饿、心情衰减共用主宠既有的一个 tick（无新定时器）；小跟班是独立透明小窗用气泡跟随器同款的既有低频插值，开关关时不建窗。具体数字见交付报告实测 |
+| 恢复 | 无需专用恢复路径：六键异常/缺失 = 取默认；素材缺失 = 只出台词（`clip_for` 返回 `None` 不报错）；心情状态文件损坏 = 回落默认并重建；跟班窗跨屏移交失败 = 只丢位置不丢逻辑（同 `_rebind_bubble_follower` 收口点） |
+| 不做 | 不新增一级能力域、不加新控件类型、不加 QSS 令牌（复用 `ToggleSwitch`/`SettingRow`）；不进 `feature_activation`（六链与可爱互动同属核心交互面，不是可停用模块，故 `cute_advanced`/`feed`/`companion_toggle` 进 `CORE_MENU_ACTION_IDS`）；`mood_point` 不写进 `config.json`；新代码只落在新文件与既有接线点，不重构现有模块 |
+
+准出对应：
+
+1. **契约**：键、默认值、归属、依赖（开关闸 + 手动召唤两层如实披露）、保存与生效时机、迁移（6 个全新键，无旧键/旧入口/旧别名需要去向）逐条见上表。失败路径不新增：六键类型写串由 `_bool_or_default` 收敛，缺失取默认。
+2. **TDD**：新增 6 个纯判据测试文件（`test_cute_head_pat` / `test_cute_gaze` / `test_cute_flick` / `test_cute_feed` / `test_cute_mood`（含状态文件重启往返、原子写与并发锁）/ `test_cute_companion`（步进确定性、绘制函数不触碰 Qt 外部状态））+ 接线 parity 测试（`test_window_cute_extra` / `test_sprite_cute_extra` / `test_overlay_cute_extra`）+ `test_sprite_menu_parity` 扩展「菜单取消勾选 → 世界热读不到该键」闭环。先红后绿：判据未实现时红、接线未落地时红。既有契约快照随本刀更新：`test_menu_layout`（`registered` 集 + `pet_controls` 标签序列加 进阶互动/投喂/小跟班、可爱互动仍末位）、`test_feature_modules_gating`（3 id 进 `CORE_MENU_ACTION_IDS`）、`test_config_schema`（reload 白名单 +6）、`test_overlay_cute_touch`（`host.extras` 重排、cute 保持末位）。**既有 8 个可爱互动测试文件一字不改**（红线）。
+3. **布局与可访问性**：六个控件都是既有 `ToggleSwitch` + `SettingRow`（无新 QSS）；菜单四行 `setCheckable(True)`、勾选态从配置初值来、不挂 `closeOnTrigger`；`cute_advanced` 子菜单逐行独立降级（宿主缺哪个 setter 只隐那一行，全缺整组退场）。**未新建组**故 `SECTION_GUIDE` 无需新行（避开覆盖率守卫）。
+4. **跨平台**：产品代码无平台分支（判据是标准库数学 + Qt 通用事件，跟班绘制是 `QPainter` 程序化无素材依赖）。三端共享同一批键与默认值；真实 GUI 验收在本机 Linux overlay（i3）与 legacy 拓扑各跑一轮，Windows / macOS 由 offscreen 与 CI 覆盖、**未在本机实跑**（不推断），见交付报告 §五。
+5. **视觉与文档**：本记录即变更记录；特性说明见 [`FEATURE-CUTE-INTERACTIONS-EXT-2026-11-04.md`](FEATURE-CUTE-INTERACTIONS-EXT-2026-11-04.md)，交付证据见 [`PR-REPORT-CUTE-INTERACTIONS-EXT-2026-11-04.md`](PR-REPORT-CUTE-INTERACTIONS-EXT-2026-11-04.md)，并在 [`INDEX.md`](INDEX.md) 登记。`CONTEXT.md` 无新一级概念；六链语义口径写在各自 `pet/cute_*.py` 模块 docstring 与设置页文案里。
+
 ### 2026-11-03 — 可爱互动：3 个全局开关键 + 「互动 · 点击与音效」新组 + 菜单 1 个 id
 
 本刀**新增 3 个持久键**（`cute_pat_enabled` / `cute_double_tap_enabled` / `cute_sleepy_enabled`，

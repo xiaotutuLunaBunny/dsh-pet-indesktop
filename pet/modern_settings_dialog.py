@@ -2486,10 +2486,10 @@ class ModernSettingsDialog(QDialog):
         self.config.set("golden_spin_on_click", self.golden_spin_click_check.isChecked())
         self.config.set("golden_spin_direct", self.golden_spin_direct_check.isChecked())
         self.config.set("edge_probe_enabled", self.edge_probe_check.isChecked())
-        # 可爱互动三开关：两个拓扑的运行期都热读这三个键，写回即当场生效。
-        self.config.set("cute_pat_enabled", self.cute_pat_check.isChecked())
-        self.config.set("cute_double_tap_enabled", self.cute_double_tap_check.isChecked())
-        self.config.set("cute_sleepy_enabled", self.cute_sleepy_check.isChecked())
+        # 可爱互动三链 + 进阶互动六开关：两拓扑运行期都热读这些进程级全局键，
+        # 写回即当场生效。存回逻辑归本域模块（与 file_interpret/network/quiet
+        # 同口径），不把「上帝对话框」的行数继续往上顶。
+        settings_interaction.save_cute_flags(self)
         if self.balance_refresh_spin is not None and _fa.is_active("dynamic_island"):
             self.config.set("balance_refresh_minutes", int(self.balance_refresh_spin.value()))
             self.config.set(

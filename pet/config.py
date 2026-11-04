@@ -1226,6 +1226,13 @@ class Config:
             "cute_pat_enabled": True,  # 按住时来回抚摸 → 松手给一段「被撸」撒娇回应
             "cute_double_tap_enabled": True,  # 短间隔连点两下 → 更热烈的专属回应
             "cute_sleepy_enabled": True,  # 长时间没人碰 → 打哈欠、小憩；碰一下惊醒
+            # 复杂互动增补（2026-11-04）：在可爱互动之上的六条增量链。
+            "cute_head_pat_enabled": True,  # 点击头部热区 → 专属揉搓回应
+            "cute_gaze_follow_enabled": False,  # 空闲时身体/朝向跟随光标（默认关）
+            "cute_flick_react_enabled": True,  # 被甩出/弹弓飞行中的反弹吐槽与落地反应
+            "cute_feed_enabled": True,  # 投喂链与饥饿衰减
+            "cute_companion_enabled": True,  # 小跟班「心心」
+            "cute_mood_enabled": True,  # 心情与亲密度养成
             # 「回收内存」菜单动作（#210）：只作用于**别的**进程（自己/前台/自己
             # 的子进程/系统关键进程一律不碰，见 pet/memory_trim.py）。菜单动作类
             # 功能不进设置页，这两个键只存在于 config.json。
@@ -1583,6 +1590,12 @@ class Config:
             "cute_pat_enabled",
             "cute_double_tap_enabled",
             "cute_sleepy_enabled",
+            "cute_head_pat_enabled",
+            "cute_gaze_follow_enabled",
+            "cute_flick_react_enabled",
+            "cute_feed_enabled",
+            "cute_companion_enabled",
+            "cute_mood_enabled",
             "mem_skip_foreground",
             "mem_min_size_mb",
             "balance_tier_labels_mode",
@@ -2075,6 +2088,14 @@ class Config:
         # 默认值为 True，所以「没这个键」与「显式 true」同义，缺失不会让功能消失。
         for _cute_key in ("cute_pat_enabled", "cute_double_tap_enabled", "cute_sleepy_enabled"):
             self.data[_cute_key] = _bool_or_default(self.data.get(_cute_key), True)
+        # 复杂互动增补六键（2026-11-04）：同规防字符串布尔误开。
+        # gaze 默认关（False），其余默认开（True）。
+        self.data["cute_head_pat_enabled"] = _bool_or_default(self.data.get("cute_head_pat_enabled"), True)
+        self.data["cute_gaze_follow_enabled"] = _bool_or_default(self.data.get("cute_gaze_follow_enabled"), False)
+        self.data["cute_flick_react_enabled"] = _bool_or_default(self.data.get("cute_flick_react_enabled"), True)
+        self.data["cute_feed_enabled"] = _bool_or_default(self.data.get("cute_feed_enabled"), True)
+        self.data["cute_companion_enabled"] = _bool_or_default(self.data.get("cute_companion_enabled"), True)
+        self.data["cute_mood_enabled"] = _bool_or_default(self.data.get("cute_mood_enabled"), True)
         # 「回收内存」(#210)：布尔走 _bool_or_default 防字符串布尔误开；阈值夹到
         # [0, 8192]（上限与 pet/memory_trim.py::MIN_SIZE_MB_MAX 同值，由
         # test_memory_trim 的漂移断言钉住）——脏值直接打死 worker 线程不可接受，

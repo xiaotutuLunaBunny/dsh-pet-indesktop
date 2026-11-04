@@ -56,6 +56,9 @@ class ThrowPhysicsController:
         self._max_sub_dt = float(max_sub_dt)
         self._gravity = float(gravity)
         self._bounce_stop_vy = float(bounce_stop_vy)
+        # 可选观察者：抛掷反应链（cute_flick）在结算后需要"这次碰壁的速度"。
+        # None = 完全不记账（不为关着的功能走任何回调）；签名 (sprite, speed)。
+        self.on_bounce = None
 
     @property
     def bounds(self) -> QRectF:
@@ -158,6 +161,12 @@ class ThrowPhysicsController:
             bounced_any = bounced_any or bounced
             remaining -= step_dt
             speed = math.hypot(vx, vy)
+            if bounced and self.on_bounce is not None:
+                # 一次性新碰壁：把碰壁后即时速度交给观察者（抛掷反应判据）。
+                try:
+                    self.on_bounce(sprite, speed)
+                except Exception:  # 观察者异常绝不拖垮物理积分
+                    pass
             if physics_mod.is_at_rest(py, vx, vy, bottom, bounced_any, speed):
                 break
 

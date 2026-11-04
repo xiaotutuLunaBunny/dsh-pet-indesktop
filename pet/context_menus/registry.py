@@ -31,10 +31,13 @@ from .shared import (
     add_autostart,
     add_balance,
     add_clear_spawned_pets,
+    add_companion_toggle,
+    add_cute_advanced_menu,
     add_cute_touch_menu,
     add_deepseek_web,
     add_drag_physics,
     add_edge_probe,
+    add_feed_menu,
     add_golden_spin,
     add_harness,
     add_hide_pet,
@@ -78,6 +81,8 @@ ACTION_LABELS = {
     "spawn_pet": "生小肥鱼", "clear_spawned_pets": "退出子肥鱼",
     "golden_spin": "黄金回旋", "edge_probe": "边缘探头",
     "cute_touch": "可爱互动",
+    "cute_advanced": "进阶互动",
+    "feed": "投喂", "companion_toggle": "小跟班“心心”",
     "music": "音乐", "music_pause": "暂停 / 播放", "music_next": "切歌",
     "music_prev": "上一首",
     "music_quit": "退出音乐模式", "music_open_netease": "打开网易云并播放",
@@ -114,6 +119,8 @@ ACTION_ICONS = {
     "spawn_pet": "spawn", "clear_spawned_pets": "clear",
     "golden_spin": "play", "edge_probe": "corner",
     "cute_touch": "interaction",
+    "cute_advanced": "interaction",
+    "feed": "interaction", "companion_toggle": "interaction",
     "music_next": "play", "music_prev": "play", "music_quit": "stop", "agent_cost": "balance",
     "music": "play", "music_pause": "pause", "music_open_netease": "play",
     "music_open_qqmusic": "play", "music_open_kugou": "play",
@@ -355,7 +362,16 @@ class MenuActionRegistry:
             "edge_probe": MenuActionSpec(add_edge_probe),
             # 可爱互动三开关挂在**一个** id 上（子菜单由 builder 现场搭）：老布局
             # 里凭空多出三个 id 不会落位，一个 id 才随「桌宠控制」一起迁移。
+            # 三链子菜单恒为三项是对外接线契约（见 test_cute_touch_menu_settings），
+            # 进阶四开关另挂「cute_advanced」独立子菜单，不塞进 cute_touch。
             "cute_touch": MenuActionSpec(add_cute_touch_menu),
+            "cute_advanced": MenuActionSpec(add_cute_advanced_menu),
+            # 投喂与跟班是两条新命令（不是一个开关）：同样挂在各自的**一个** id 上，
+            # 由 builder 现场搭子菜单/开关行；宿主缺对应回调时整组退场。
+            "feed": MenuActionSpec(add_feed_menu, _callback_available("on_feed")),
+            "companion_toggle": MenuActionSpec(
+                add_companion_toggle, _callback_available("on_companion_toggle"),
+            ),
             "quick_launch": MenuActionSpec(
                 lambda menu, pet: add_quick_launch_menu(menu, pet.cfg),
                 enabled=lambda pet: bool(configured_quick_apps(pet.cfg)),

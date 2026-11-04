@@ -19,6 +19,8 @@ from PySide6.QtWidgets import QMenu
 from .. import autostart as autostart_mod
 from .. import catalog
 from .. import cute_touch as cute_touch_mod
+from .. import cute_extra as cute_extra_mod
+from .. import cute_feed as cute_feed_mod
 from .. import feature_activation
 from ..harness_launcher import launch_harness_gui
 from ..updater import QUARK_PAN_URL as QUARK_PAN_URL, REPO_URL as REPO_URL
@@ -1038,13 +1040,28 @@ CUTE_TOUCH_SWITCHES = (
 )
 
 
+#: 复杂互动增补的四个开关（挂在同一个「可爱互动」子菜单尾段）：
+#: ``(菜单文案, 配置键, 宿主写回方法名)``。与上面三行的区别——它们各自**独立降级**：
+#: 宿主没有某个 setter（旧拓扑/未接线）就只隐去那一行，不像三链那样整组退场。
+#: 抛掷反应（cute_flick_react）与投喂（cute_feed）不单列开关，跟随家族默认开。
+CUTE_EXTRA_SWITCHES = (
+    ("摸头揉搓", "cute_head_pat_enabled", "set_cute_head_pat_enabled"),
+    ("视线跟随", "cute_gaze_follow_enabled", "set_cute_gaze_follow_enabled"),
+    ("小跟班", "cute_companion_enabled", "set_cute_companion_enabled"),
+    ("心情养成", "cute_mood_enabled", "set_cute_mood_enabled"),
+)
+
+
 def add_cute_touch_menu(menu: QMenu, pet, *, icons: bool = True):
-    """「可爱互动」子菜单：抚摸 / 双击 / 犯困三个开关。
+    """「可爱互动」子菜单：抚摸 / 双击 / 犯困三个开关（仅此三个）。
 
     为什么是一个 id 挂子菜单（同 ``add_quiet_mode_menu``）：用户自己编排过的布局
     与菜单模板里只会出现 ``cute_touch`` 这一个 id，新增三个 id 对老布局不生效。
 
-    三行是**开关**不是命令，因此都不挂 ``closeOnTrigger``：勾完一项还要接着看下一项。
+    行都是**开关**不是命令，因此都不挂 ``closeOnTrigger``：勾完一项还要接着看下一项。
+    三个（三链）缺任一个 setter 则整组退场。增补四开关不在这里——它们挂在自己的
+    ``cute_advanced`` 子菜单（``add_cute_advanced_menu``），三链子菜单恒为三项是对外
+    接线契约（见 ``test_cute_touch_menu_settings``）。
     """
     setters = [getattr(pet, name, None) for _label, _key, name in CUTE_TOUCH_SWITCHES]
     if not all(callable(fn) for fn in setters):
@@ -1056,6 +1073,69 @@ def add_cute_touch_menu(menu: QMenu, pet, *, icons: bool = True):
         action.setChecked(cute_touch_mod.flag_on(pet.cfg, key))
         action.toggled.connect(lambda enabled, setter=setter: setter(enabled))
     return submenu
+
+
+def add_cute_advanced_menu(menu: QMenu, pet, *, icons: bool = True):
+    """「进阶互动」子菜单：摸头揉拨 / 视线跟随 / 小跟班 / 心情养成四个开关。
+
+    与三链同一口径都是**开关**（不挂 ``closeOnTrigger``），但**单独一个 id 一个子菜单**：
+    三链子菜单恒为三项是对外的接线契约（老用户布局与 ``test_cute_touch_menu_settings``
+    都按此钉住），不能往里面追加。抛掷反应（cute_flick_react）与投喂（cute_feed）
+    不单列开关，跟随家族默认开，减少勾选负担。
+
+    四个 setter 逐行独立降级：宿主（旧拓扑/未接线）缺哪个 setter 就只隐去那一行，
+    四个全缺则整组退场（返回 None）。
+    """
+    extra = [
+        (spec, getattr(pet, spec[2], None))
+        for spec in CUTE_EXTRA_SWITCHES
+        if callable(getattr(pet, spec[2], None))
+    ]
+    if not extra:
+        return None
+    submenu = add_submenu(menu, "进阶互动", "interaction" if icons else None)
+    for (label, key, _name), setter in extra:
+        action = add_action(submenu, label, None)
+        action.setCheckable(True)
+        action.setChecked(cute_extra_mod.flag_on(pet.cfg, key))
+        action.toggled.connect(lambda enabled, setter=setter: setter(enabled))
+    return submenu
+
+
+def add_feed_menu(menu: QMenu, pet, *, icons: bool = True):
+    """「投喂」子菜单：小鱼干 / 零食 / 水果 / 正餐四个食物命令。
+
+    宿主缺 ``on_feed`` 方法时整组退场（同 spawn_pet 的能力闸）。
+    食物清单唯一来源是判据层 ``cute_feed.FOODS``，菜单不另写一份。
+    命令类条目都 ``close_on_trigger``：投完就看反应，菜单不必留着。
+    """
+    callback = getattr(pet, "on_feed", None)
+    if not callable(callback):
+        return None
+    submenu = add_submenu(menu, "投喂", "interaction" if icons else None)
+    for food in cute_feed_mod.FOODS:
+        add_action(submenu, food, None, lambda food=food: callback(food),
+                   close_on_trigger=True)
+    return submenu
+
+
+def add_companion_toggle(menu: QMenu, pet, *, icons: bool = True):
+    """「召唤/收起小跟班」开关：勾选态跟随进程内跟班窗是否已召唤。
+
+    宿主缺 ``on_companion_toggle`` 或 ``companion_active`` 时任一不满足则整组退场。
+    """
+    callback = getattr(pet, "on_companion_toggle", None)
+    if not callable(callback):
+        return None
+    action = add_action(menu, "小跟班“心心”", "interaction" if icons else None)
+    action.setCheckable(True)
+    getter = getattr(pet, "companion_active", None)
+    try:
+        action.setChecked(bool(getter()) if callable(getter) else bool(getter))
+    except Exception:
+        action.setChecked(False)
+    action.toggled.connect(lambda _checked, callback=callback: callback())
+    return action
 
 
 def _dialog_parent(pet):

@@ -102,6 +102,12 @@ _ROW_DEFAULT_PATHS: dict[str, str | tuple[str, float]] = {
     "cute_pat": "cute_pat_enabled",
     "cute_double_tap": "cute_double_tap_enabled",
     "cute_sleepy": "cute_sleepy_enabled",
+    "cute_head_pat": "cute_head_pat_enabled",
+    "cute_gaze_follow": "cute_gaze_follow_enabled",
+    "cute_flick_react": "cute_flick_react_enabled",
+    "cute_feed": "cute_feed_enabled",
+    "cute_companion": "cute_companion_enabled",
+    "cute_mood": "cute_mood_enabled",
     "idle_low_fps": "idle_low_fps_enabled",
     # 桌宠
     "edge_probe": "edge_probe_enabled",

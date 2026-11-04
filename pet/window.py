@@ -3329,6 +3329,9 @@ class PetWindow(QWidget, WindowFeatureGateMixin):
                 play_press_sound(self._press_sound_pair, volume)
                 play_release_sound(self._press_sound_pair, volume)
             if not self._try_open_quick_chat_from_bubble(g):
+                # 冻结契约：既有测试把 ``_on_click`` 钉成 0 参可调用，故把窗口内
+                # 局部坐标先存到实例上、由 ``_on_click`` 自行读取，不改其调用签名。
+                self._click_local_pos = event.position().toPoint()
                 self._on_click()
                 # 每日一签：每天第一次点桌宠给一行提示（钩子由 app.py 以公有属性
                 # 注入，未注入时无操作——与语音报时的窗口钩子同一手法）。
@@ -3388,11 +3391,17 @@ class PetWindow(QWidget, WindowFeatureGateMixin):
 
         若“点击触发黄金回旋”处于直连模式，则跳过 Q 弹/点击素材直接开始回旋，
         连续点击由 GoldenSpinController 累计圈数并逐圈加速。
+
+        摸头热区判定所需的窗口内局部坐标由调用方一次性存于 ``self._click_local_pos``
+        （增量追加，不改变普通点击反馈，也不改本方法的 0 参调用签名）；取用后即清，
+        缺省（None）时跳过热区链。
         """
         if self._just_dragged:
             return
+        local_pos = getattr(self, "_click_local_pos", None)
+        self._click_local_pos = None
         consume_click = getattr(self, '_effects_consume_click', None)
-        if callable(consume_click) and consume_click():
+        if callable(consume_click) and consume_click(local_pos):
             return  # 边缘探头激活：点击由探头状态机消费（转直/重置倒计时）
         if callable(self.on_restore_fun_windows):
             self.on_restore_fun_windows()
@@ -4212,6 +4221,11 @@ class PetWindow(QWidget, WindowFeatureGateMixin):
             # 弹射落地：飞行中循环的悬空动画切回待机（首帧在起飞时已由
             # _warm_landing_idles 预热），动画链从待机自然恢复。
             self._switch(self._pick(self.idles))
+        if was_throw:
+            # 抛掷落地静止：转发给抛掷反应判据（分档晕头/受惊）
+            _fr = getattr(self, '_effects_on_physics_rest', None)
+            if callable(_fr):
+                _fr()
 
     def _enter_physics_mode(self, mode: str) -> None:
         """进入物理模式（'drag'/'throw'）：统一取消自主移动计划与动画间隔，
@@ -4226,6 +4240,9 @@ class PetWindow(QWidget, WindowFeatureGateMixin):
         if mode == 'throw':
             self._throw_slow_switched = False  # 每次弹射只允许一次降速过渡
             self._warm_landing_idles()
+            _fp = getattr(self, '_effects_on_physics_enter', None)
+            if callable(_fp):
+                _fp()
         else:
             # 飞行被拖拽打断（空中抓住）：起飞预热/首帧 pin 的落地语义已不存在
             getattr(self, 'movie', None) and self.movie.set_playback_speed(float(getattr(self, 'playback_speed', 1.0)))  # 飞行期动画加速复位（回用户速率，非 1.0）
@@ -4381,6 +4398,11 @@ class PetWindow(QWidget, WindowFeatureGateMixin):
             bounced_any = bounced_any or bounced
             remaining -= step_dt
             speed = math.hypot(vx, vy)
+            if bounced:
+                # 一次性新碰壁：转发给抛掷反应判据（开关关时控制器首读配置即返回）
+                _fb = getattr(self, '_effects_on_physics_bounce', None)
+                if callable(_fb):
+                    _fb(speed)
             if physics_mod.is_at_rest(py, vx, vy, bottom, bounced_any, speed):
                 break
 

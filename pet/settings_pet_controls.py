@@ -481,6 +481,28 @@ def build_pet_controls(host) -> None:
     )
     host.cute_sleepy_check = ToggleSwitch(host)
     host.cute_sleepy_check.setChecked(bool(host.config.get("cute_sleepy_enabled", True)))
+    # 复杂互动增补六开关（摸头/视线/抛掷/喂食/跟班/心情）：同为**全局键**，
+    # 两个拓扑运行期都热读同一份配置。默认值唯一来源是 cute_extra.EXTRA_FLAG_DEFAULTS
+    # （视线跟随默认关，其余默认开）。
+    from .cute_extra import EXTRA_FLAG_DEFAULTS as _EXTRA_DEFAULTS
+    host.cute_head_pat_check = ToggleSwitch(host)
+    host.cute_head_pat_check.setChecked(
+        bool(host.config.get("cute_head_pat_enabled", _EXTRA_DEFAULTS["cute_head_pat_enabled"])))
+    host.cute_gaze_check = ToggleSwitch(host)
+    host.cute_gaze_check.setChecked(
+        bool(host.config.get("cute_gaze_follow_enabled", _EXTRA_DEFAULTS["cute_gaze_follow_enabled"])))
+    host.cute_flick_check = ToggleSwitch(host)
+    host.cute_flick_check.setChecked(
+        bool(host.config.get("cute_flick_react_enabled", _EXTRA_DEFAULTS["cute_flick_react_enabled"])))
+    host.cute_feed_check = ToggleSwitch(host)
+    host.cute_feed_check.setChecked(
+        bool(host.config.get("cute_feed_enabled", _EXTRA_DEFAULTS["cute_feed_enabled"])))
+    host.cute_companion_check = ToggleSwitch(host)
+    host.cute_companion_check.setChecked(
+        bool(host.config.get("cute_companion_enabled", _EXTRA_DEFAULTS["cute_companion_enabled"])))
+    host.cute_mood_check = ToggleSwitch(host)
+    host.cute_mood_check.setChecked(
+        bool(host.config.get("cute_mood_enabled", _EXTRA_DEFAULTS["cute_mood_enabled"])))
     host.balance_refresh_spin = None
     host.balance_tier_mode_select = None
     host.balance_tier_peak_edit = None

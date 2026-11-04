@@ -76,6 +76,13 @@ RELOAD_WHITELIST_SNAPSHOT = frozenset(
         "cute_double_tap_enabled",
         "cute_pat_enabled",
         "cute_sleepy_enabled",
+        # 2026-11-04 复杂互动增补 6 键
+        "cute_head_pat_enabled",
+        "cute_gaze_follow_enabled",
+        "cute_flick_react_enabled",
+        "cute_feed_enabled",
+        "cute_companion_enabled",
+        "cute_mood_enabled",
         "dialogue_last_scope",
         "dialogue_mode",
         "dialogue_phrases",
@@ -250,6 +257,8 @@ SPECIAL_CASED_KEYS = frozenset({"version", "proactive_screen", "agent_link", "ch
 # 一次；共创者定稿的 token 成本闸），白名单 159。
 # 2026-10-22 加场景扮演 3 键（roleplay_enabled / roleplay_scene / roleplay_cast；
 # 每宠键，默认关/空），白名单 162。
+# 2026-11-04 加复杂互动增补 6 键（cute_head_pat/gaze/flick/feed/companion/mood），
+# 白名单 168。
 DEFAULTS_SNAPSHOT = RELOAD_WHITELIST_SNAPSHOT | SPECIAL_CASED_KEYS
 
 

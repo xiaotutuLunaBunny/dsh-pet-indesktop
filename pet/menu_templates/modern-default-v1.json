@@ -43,6 +43,9 @@
         {"type": "action", "id": "agent_cost", "visible": true},
         {"type": "action", "id": "golden_spin", "visible": true},
         {"type": "action", "id": "edge_probe", "visible": true},
+        {"type": "action", "id": "cute_advanced", "visible": true},
+        {"type": "action", "id": "feed", "visible": true},
+        {"type": "action", "id": "companion_toggle", "visible": true},
         {"type": "action", "id": "cute_touch", "visible": true}
       ]
     },

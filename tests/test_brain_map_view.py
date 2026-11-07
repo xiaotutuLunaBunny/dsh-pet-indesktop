@@ -124,6 +124,48 @@ def test_camera_and_time_api(widget):
     assert widget._auto_rotate is False
 
 
+def test_set_emphasis_dims_unrelated_regions(widget):
+    """突出开启后：集合内节点 alpha 不变、集合外乘 0.22（用同一节点 before/after 对比，不依赖逐帧漂移）。"""
+    from pet.brain import map_examples
+
+    widget.set_snapshot(map_examples.build_example_snapshot())
+    nodes = widget._model["nodes"]
+    in_core = next(n for n in nodes if n["region"] == "core")
+    out_side = next(n for n in nodes if n["region"] == "input")
+
+    widget.set_emphasis(None)
+    assert widget._emphasis is None
+    base_in = widget._effective_alpha(in_core)
+    base_out = widget._effective_alpha(out_side)
+
+    widget.set_emphasis({"core"})
+    assert widget._emphasis == {"core"}
+    # 集合内（core）不受影响；集合外（input）乘以淡出系数 0.22。
+    assert widget._effective_alpha(in_core) == pytest.approx(base_in, rel=1e-3)
+    assert widget._effective_alpha(out_side) == pytest.approx(base_out * 0.22, rel=1e-3)
+    # 恢复全亮后与基线一致。
+    widget.set_emphasis(None)
+    assert widget._effective_alpha(out_side) == pytest.approx(base_out, rel=1e-3)
+
+
+def test_double_click_emits_maximize(widget):
+    """左键双击展示区→发 maximizeRequested；非左键不触发（最大化由上层窗口收口）。"""
+    from PySide6.QtCore import QEvent, QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+
+    seen: list[int] = []
+    widget.maximizeRequested.connect(lambda: seen.append(1))
+    ev = QMouseEvent(QEvent.MouseButtonDblClick, QPointF(50, 50), QPointF(50, 50),
+                     Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
+    widget.mouseDoubleClickEvent(ev)
+    assert seen == [1]
+    seen.clear()
+    ev2 = QMouseEvent(QEvent.MouseButtonDblClick, QPointF(50, 50), QPointF(50, 50),
+                      Qt.RightButton, Qt.RightButton, Qt.NoModifier)
+    widget.mouseDoubleClickEvent(ev2)
+    assert seen == []
+
+
 def test_select_node_and_play_recall(widget):
     from pet.brain import map_examples, map_snapshot, recall_model
 

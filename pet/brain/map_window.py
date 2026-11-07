@@ -43,6 +43,15 @@ log = logging.getLogger(__name__)
 
 NARROW_WIDTH = 1000
 
+#: 页签切换时突出的相关脑区（索引对齐 ``self.tabs``：0 详情 / 1 检索演示 / 2 时间推演）。
+#: 语义取自本项目 13 区职责：详情=记忆基质（存储/联想/代谢），检索=召回链路（输入→
+#: 工作/海马/长期/图谱→打分→核心→输出），时间=遗忘曲线（长期/代谢/核心）。
+TAB_EMPHASIS: dict[int, set[str]] = {
+    0: {"core", "hippo", "ltm", "graph", "decay"},
+    1: {"input", "working", "hippo", "ltm", "graph", "decay", "core", "output"},
+    2: {"ltm", "decay", "core"},
+}
+
 
 def _stylesheet(widget: QWidget) -> str:
     """深色/浅色 token（与网络信息小窗同一套口径）；脑图画布自绘不受 QSS 影响。"""
@@ -132,6 +141,7 @@ class BrainMapDialog(QDialog):
             point_ttl_ms=point_ttl_ms,
             feature_id=feature_id,
         )
+        self.canvas.setToolTip("拖拽旋转 · 滚轮缩放 · 双击最大化/还原")
         self.legend = RegionLegend(self)
         self.detail = DetailPanel(self)
         self.recall = RecallPanel(self)
@@ -146,6 +156,8 @@ class BrainMapDialog(QDialog):
         self.setStyleSheet(_stylesheet(self))
         self._wire()
         self.reload()
+        # 初始页签（详情）的突出态：currentChanged 只在变化时发，构造时手动补一次。
+        self._on_tab_changed(self.tabs.currentIndex())
 
     # ------------------------------------------------------------ 布局
     def _build_ui(self) -> None:
@@ -207,6 +219,19 @@ class BrainMapDialog(QDialog):
         self.recall.runRequested.connect(self._on_recall)
         self.time_panel.dayChanged.connect(self.canvas.set_day)
         self.time_panel.set_projector(lambda day: time_model.project(self._snapshot, day))
+        # 双击展示区→最大化/还原（画布只发信号，窗口状态由这里收口）。
+        self.canvas.maximizeRequested.connect(self._toggle_maximize)
+        # 切页签→突出该页签相关脑区。
+        self.tabs.currentChanged.connect(self._on_tab_changed)
+
+    def _on_tab_changed(self, index: int) -> None:
+        self.canvas.set_emphasis(TAB_EMPHASIS.get(index))
+
+    def _toggle_maximize(self) -> None:
+        if self.isMaximized():
+            self.showNormal()
+        else:
+            self.showMaximized()
 
     def _toggle_rotate(self, checked: bool) -> None:
         self.canvas.set_auto_rotate(bool(checked))

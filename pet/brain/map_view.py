@@ -172,6 +172,8 @@ class BrainMapWidget(QGraphicsView):
     nodeSelected = Signal(dict)
     #: 选中节点所属脑区（联动图例高亮 / 详情区）。
     regionSelected = Signal(str)
+    #: 双击展示区：请求顶层窗口最大化/还原（画布不直接碰窗口状态，交给上层装配）。
+    maximizeRequested = Signal()
 
     def __init__(
         self,
@@ -220,6 +222,8 @@ class BrainMapWidget(QGraphicsView):
         self._day = 0
         self._recall_refs: set[str] = set()
         self._recall_until = 0.0
+        # 页签联动突出：集合内脑区正常亮、集合外淡出；None = 全亮（未做页签聚焦）。
+        self._emphasis: set[str] | None = None
         self._sprite_cache: dict[str, QPixmap] = {}
         self._proj: list[tuple[float, float, float]] = []  # 每帧缓存的屏幕坐标 (sx, sy, s)
 
@@ -287,6 +291,21 @@ class BrainMapWidget(QGraphicsView):
 
     def set_auto_rotate(self, enabled: bool) -> None:
         self._auto_rotate = bool(enabled)
+
+    def set_emphasis(self, region_ids) -> None:
+        """按页签/语义突出相关脑区：集合内正常显示、集合外淡出；传 ``None`` 恢复全亮。
+
+        只影响 3D 模型节点的绘制 alpha（`_effective_alpha`），不动 2D 事件层与几何查询，
+        故不影响事件落位类确定性断言。"""
+        self._emphasis = None if region_ids is None else {str(r) for r in region_ids}
+        self.viewport().update()
+
+    def _effective_alpha(self, node: dict) -> float:
+        """节点最终绘制 alpha：基础 alpha × （突出开启且非相关区时的淡出系数）。"""
+        alpha = float(node.get("alpha", 1.0))
+        if self._emphasis is not None and str(node.get("region")) not in self._emphasis:
+            alpha *= 0.22
+        return alpha
 
     def reset_view(self) -> None:
         self._yaw = 0.0
@@ -437,7 +456,7 @@ class BrainMapWidget(QGraphicsView):
         painter.drawLine(QPointF(ax, ay), QPointF(bx, by))
 
     def _paint_node(self, painter: QPainter, node: dict, sx: float, sy: float, scale: float) -> None:
-        alpha = float(node.get("alpha", 1.0))
+        alpha = self._effective_alpha(node)
         if alpha <= 0.02:
             return
         size = float(node.get("size", 2.0))
@@ -474,7 +493,8 @@ class BrainMapWidget(QGraphicsView):
             if node["type"] != "hub":
                 continue
             sx, sy, _ = proj[i]
-            painter.setPen(QPen(QColor(230, 234, 255, 220)))
+            la = 220 if self._emphasis is None or str(node.get("region")) in self._emphasis else 70
+            painter.setPen(QPen(QColor(230, 234, 255, la)))
             rect = QRectF(sx - 60, sy - node.get("size", 6.0) * 8 - 16, 120, 16)
             painter.drawText(rect, Qt.AlignCenter, str(node.get("name", "")))
         if self._selected_index is not None and self._selected_index < len(nodes):
@@ -776,6 +796,15 @@ class BrainMapWidget(QGraphicsView):
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802
         self._drag_mode = None
         super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
+        """双击展示区 = 请求最大化/还原窗口（发信号交上层，画布不碰窗口状态）。"""
+        if event.button() == Qt.LeftButton:
+            self._drag_mode = None
+            self.maximizeRequested.emit()
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
 
     def wheelEvent(self, event) -> None:  # noqa: N802
         factor = 1.0015 ** (-event.angleDelta().y())

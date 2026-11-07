@@ -108,3 +108,50 @@ def test_dialog_close_button_closes_window(tmp_path):
     _pump()
     assert not dlg.isVisible()
     assert finished, "点击关闭应触发 QDialog.finished（与 X / Esc 同一条收口）"
+
+
+def test_dialog_tab_switch_sets_emphasis(tmp_path):
+    """切页签→画布按 TAB_EMPHASIS 突出对应脑区；初始为详情页。"""
+    _app()
+    from pet.brain.map_window import TAB_EMPHASIS
+
+    dlg = BrainMapDialog(config_dir=tmp_path, character="xiaoman", is_active=lambda fid: True)
+    try:
+        dlg.show()
+        _pump()
+        assert dlg.canvas._emphasis == TAB_EMPHASIS[0]  # 初始=详情
+        dlg.tabs.setCurrentIndex(1)
+        _pump()
+        assert dlg.canvas._emphasis == TAB_EMPHASIS[1]  # 检索演示
+        dlg.tabs.setCurrentIndex(2)
+        _pump()
+        assert dlg.canvas._emphasis == TAB_EMPHASIS[2]  # 时间推演
+    finally:
+        dlg.canvas.unbind_bus()
+
+
+def test_dialog_double_click_toggles_maximize(tmp_path, monkeypatch):
+    """双击信号→_toggle_maximize 收口：未最大化→showMaximized，已最大化→showNormal。"""
+    _app()
+    dlg = BrainMapDialog(config_dir=tmp_path, character="xiaoman", is_active=lambda fid: True)
+    try:
+        calls: list[str] = []
+        state = {"max": False}
+        monkeypatch.setattr(dlg, "isMaximized", lambda: state["max"])
+
+        def _show_max():
+            state["max"] = True
+            calls.append("max")
+
+        def _show_normal():
+            state["max"] = False
+            calls.append("normal")
+
+        monkeypatch.setattr(dlg, "showMaximized", _show_max)
+        monkeypatch.setattr(dlg, "showNormal", _show_normal)
+        dlg.canvas.maximizeRequested.emit()  # 未最大化 → 最大化
+        assert calls == ["max"]
+        dlg.canvas.maximizeRequested.emit()  # 已最大化 → 还原
+        assert calls == ["max", "normal"]
+    finally:
+        dlg.canvas.unbind_bus()

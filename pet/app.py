@@ -2704,6 +2704,10 @@ class AppShell:
         # 设置页进程隔离：启动即装 config 目录 watcher，独立设置进程落盘后由它
         # 合并进运行期（开关关闭时不装，完全走旧路径）。
         self._install_config_watcher()
+        # 记忆脑（memory_brain）：门控构造进程级运行时。未激活时 is_active 判 False，
+        # 本调用早退——不 import runtime、不起后台线程、不注册 memory_recall 接缝，
+        # 主路径逐字节不变（chat 是它的硬依赖，chat 关时已判 False）。
+        self._sync_brain_runtime()
         QTimer.singleShot(3500, self.instance._check_autostart_wanted)
         QTimer.singleShot(4000, self._maybe_autostart_harness)
         # 启动时补一次：点击动画绑定对话框不走设置页保存信号，改动要等下次启动才被
@@ -2939,6 +2943,10 @@ class AppShell:
         # CreateProcess 出来的进程在 DLL 初始化阶段失败，弹出阻塞关机的对话框），
         # 所以只做有界硬停、不发官方终止命令。
         self._teardown_fps_capture(terminate_session=False)
+        # 记忆脑后台 worker：会话结束窗口期同样必须收口——它是一个会发网络/磁盘写
+        # 的常驻 daemon，留着只会在系统拆除会话时制造悬空回调。close 是有界硬停
+        # （停 QTimer + 注销接缝 + 有界 join 2s）、不派生进程，与上面的 fps 收口同纪律。
+        self._close_brain_runtime()
 
     def _release_overlay_gate(self) -> None:
         """释放桌宠单实例进程门（D4；幂等，未注入门时 no-op）。"""
@@ -3168,6 +3176,9 @@ class AppShell:
         # 否则「退出时登记表为空 → worker 随后 spawn 登记」会留下永远无人收的进程。
         self._quitting = True
         self._flush_chat_memory_hits()
+        # 记忆脑：先停后台 worker 与 QTimer（有界 join，不派生进程），免得退出期
+        # 迟到的 queued 回调触碰正在析构的窗口。未激活时 _brain_runtime 恒 None，no-op。
+        self._close_brain_runtime()
         # 窗级收口：逐窗保存位置、停本窗预热与 Agent、提交本窗会话
         for inst in self._instances:
             win = inst.win
@@ -3397,6 +3408,14 @@ class AppShell:
                         teardown_watcher()
                     except Exception:
                         logging.debug("测试收口 config watcher 失败", exc_info=True)
+                # 记忆脑：停后台 worker + 注销 memory_recall 接缝 + 解除进程级单例，
+                # 否则跨用例残留一条 daemon 线程和已注册的 routes builder 接缝。
+                close_brain = getattr(shell, "_close_brain_runtime", None)
+                if callable(close_brain):
+                    try:
+                        close_brain()
+                    except Exception:
+                        logging.debug("测试收口记忆脑失败", exc_info=True)
                 shell._settings_child_active = False
                 try:
                     from .chat.service import ChatService as _ChatService
@@ -3852,7 +3871,15 @@ class AppShell:
             inst.open_modern_settings()
 
     def _on_global_chat_finished(self, text: str) -> None:
-        """ChatService 全局完成回调（GUI 线程）：驱动灵动岛事件动效。"""
+        """ChatService 全局完成回调（GUI 线程）：驱动灵动岛事件动效 + 记忆脑旁路。"""
+        # 记忆脑（memory_brain 激活时）：把本轮回复交给只读旁路（存档/提炼/情绪/
+        # 代谢，全在后台线程去抖执行）。未激活时 _brain_runtime 恒 None，本调用 no-op。
+        runtime = getattr(self, "_brain_runtime", None)
+        if runtime is not None:
+            try:
+                runtime.on_reply(text)
+            except Exception:
+                logging.debug("记忆脑回复旁路失败（已忽略）", exc_info=True)
         island = getattr(self, "island", None)
         if island is None or not shiboken6.isValid(island):
             return
@@ -3871,6 +3898,115 @@ class AppShell:
                     if _w is not None and shiboken6.isValid(_w) and _w.isVisible():
                         return
             self._show_island_chat(activate=False, reply_text=text)
+
+    # ------------------------------------------------------------ 记忆脑（memory_brain）
+    def _sync_brain_runtime(self) -> None:
+        """门控构造进程级记忆脑运行时（激活才建；不激活则主路径逐字节不变）。
+
+        门控挡在构造之前：``is_active("memory_brain")`` 假时连 ``pet.brain.runtime``
+        都不 import——不起后台线程、不建 QTimer、不注册 ``memory_recall`` 接缝。
+        chat 是它的硬依赖，chat 未激活时 ``is_active("memory_brain")`` 已判 False。
+        """
+        if not feature_activation_mod.is_active("memory_brain"):
+            return
+        if getattr(self, "_brain_runtime", None) is not None:
+            return
+        config_dir = getattr(self.config, "dir", None)
+        if config_dir is None:
+            return
+        try:
+            from .brain.runtime import get_runtime
+            self._brain_runtime = get_runtime(
+                config=self.config,
+                config_dir=config_dir,
+                instance_id=str(getattr(self.config, "instance_id", "") or ""),
+                current_character=lambda: str(
+                    self._identity_config().get("character", catalog.DEFAULT_CHARACTER)),
+                deliver=self._brain_deliver,
+                complete=self._brain_complete_factory(),
+                is_quiet=self._brain_is_quiet,
+            )
+        except Exception:
+            logging.exception("记忆脑运行时接线失败（不影响对话）")
+            self._brain_runtime = None
+
+    def _close_brain_runtime(self) -> None:
+        """退出收口：停 QTimer + 注销 ``memory_recall`` 接缝 + 停后台线程（幂等）。"""
+        runtime = getattr(self, "_brain_runtime", None)
+        if runtime is None:
+            return
+        self._brain_runtime = None
+        try:
+            runtime.close()
+        except Exception:
+            logging.exception("退出时收口记忆脑失败")
+        try:
+            from .brain.runtime import reset_runtime_for_tests
+            reset_runtime_for_tests()
+        except Exception:
+            logging.debug("解除记忆脑单例失败", exc_info=True)
+
+    def _brain_deliver(self, line: str) -> None:
+        """生活回路产出投递。
+
+        生活回路给出的是**给模型的提示包装文案**（带“想提就自然地提一句”这类指令
+        尾巴），直接上屏会把指令露给用户；它的正确消费者是主动对话引擎（把这条提示
+        喂一次回复生成）。v1 接线默认**不上屏**（零打扰，与“打扰型默认关”一致），仅
+        在用户显式打开 ``memory_brain.brain_utterance_enabled`` 时才作为气泡显示。
+        """
+        text = str(line or "").strip()
+        if not text:
+            return
+        data = self.config.get("memory_brain", {})
+        if not (isinstance(data, dict) and bool(data.get("brain_utterance_enabled", False))):
+            logging.debug("记忆脑生活回路产出（默认不上屏，仅记录）：%s", text[:40])
+            return
+        overlay = getattr(self, "_overlay_shell", None)
+        shower = getattr(overlay, "show_bubble", None) if overlay is not None else None
+        if not callable(shower):
+            win = getattr(self.instance, "win", None)
+            shower = getattr(win, "show_bubble", None) if win is not None else None
+        if callable(shower):
+            try:
+                shower(text, 8000)
+            except Exception:
+                logging.debug("记忆脑投递气泡失败", exc_info=True)
+
+    def _brain_is_quiet(self) -> bool:
+        """免打扰判定（生活回路安静时段之一）：复用 quiet_mode；取不到按 False。"""
+        try:
+            from . import quiet_mode
+            probe = getattr(quiet_mode, "is_quiet", None)
+            if callable(probe):
+                return bool(probe())
+        except Exception:
+            logging.debug("记忆脑免打扰查询失败", exc_info=True)
+        return False
+
+    def _brain_complete_factory(self):
+        """构造 distill/emotion 复用的非流式补全闭包；无 key 时调用会抛→调用侧降级。
+
+        复用既有网络层（``memory_extract._complete``），不新建网络栈。返回的闭包每次
+        现读配置（改 key/模型即时生效）。
+        """
+        provider_holder: dict = {}
+        config = self.config
+
+        def _complete(messages):
+            from .chat.memory_extract import _complete as _mc_complete
+            from .chat.providers import OpenAICompatibleProvider
+            provider = provider_holder.get("p")
+            if provider is None:
+                provider = OpenAICompatibleProvider()
+                provider_holder["p"] = provider
+            settings = config.chat_settings()
+            pc = settings.active_config
+            pc.api_key = config.resolve_api_key(pc)
+            if not str(pc.api_key or "").strip():
+                raise RuntimeError("no api key")
+            return _mc_complete(provider, list(messages), pc)
+
+        return _complete
 
     def _aggregate_pet_visible(self) -> bool:
         """是否有任一窗可见（聚合可见态——灵动岛按它同步 set_pet_visible）。"""

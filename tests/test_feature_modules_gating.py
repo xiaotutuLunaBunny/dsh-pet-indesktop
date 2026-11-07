@@ -604,13 +604,16 @@ def test_freeze_for_settings_process_reads_global_config(tmp_path):
     fa.freeze_for_settings_process(slot_cfg)
     assert fa.is_active("weather") is True
     assert fa.is_active("todo") is False
-    # 未判定的安装：基线（全激活）
+    # 未判定的安装：继承迁移基线——基线内的模块全激活，基线外的新模块（如
+    # memory_brain）默认关（升级用户不被静默塞新功能）。
     fa.reset_snapshot_for_tests()
     raw = json.loads(main_cfg.path.read_text(encoding="utf-8"))
     raw.pop("feature_activation")
     main_cfg.path.write_text(json.dumps(raw), encoding="utf-8")
     fa.freeze_for_settings_process(main_cfg)
-    assert all(fa.is_active(fid) for fid in FEATURES)
+    assert all(fa.is_active(fid) for fid in MIGRATION_BASELINE)
+    assert not any(
+        fa.is_active(fid) for fid in set(FEATURES) - set(MIGRATION_BASELINE))
 
 
 # ---------------------------------------------------------------- 期 3a：voice 模块

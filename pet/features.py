@@ -103,7 +103,11 @@ class FeatureSpec:
 #:
 #: 把它登记成白名单而不是编一个假的动作 id：编出来的 id 在注册表里查不到，
 #: 门控会静默失效（菜单编辑器里也点不到），比空着更危险。
-MENU_LESS_FEATURES = frozenset({"file_interpret", "stream_capture", "cross_screen"})
+#: `memory_brain` 同属此列：它没有独立的右键动作，入口是「功能页开关 + 脑图
+#: 窗口 + 对话时的检索/代谢/情绪增强」，关掉卡片即整条旁路与服务都不装配。
+MENU_LESS_FEATURES = frozenset(
+    {"file_interpret", "stream_capture", "cross_screen", "memory_brain"}
+)
 
 
 # ---------------------------------------------------------------- 模块清单
@@ -439,6 +443,30 @@ FEATURES: dict[str, FeatureSpec] = {
         needs_external_process=False,
         batch=BATCH_THIRD,
         entry_names=("「主动识屏」与停留建议气泡",),
+    ),
+    # 记忆脑 memory_brain —— 长期记忆检索/代谢/情绪/生活回路的只读旁路 + 脑图窗口。
+    #   菜单：**无**（入口是功能页开关与脑图窗口，见 MENU_LESS_FEATURES）。
+    #   配置：`memory_brain` 整棵嵌套字典（`_default_memory_brain_data`：轨迹保留天数、
+    #         生活回路开关与限频/安静时段）；模块激活只认 feature_activation，
+    #         内部 `life_loop_enabled` 只是子行为开关，不作激活判据（对齐 dynamic_island 教训）。
+    #   硬依赖 chat：提炼/情绪判读/五路检索的原料都来自对话链路（chat/memory_recall），
+    #   chat 停用则本模块无数据可消费；voice 是可选增强（回复朗读时才用到情绪音色）。
+    #   默认关：纯核心安装与升级用户都不静默开启一条会读写本地记忆磁盘的旁路。
+    "memory_brain": FeatureSpec(
+        id="memory_brain",
+        name="记忆脑",
+        desc="长期记忆的向量/图谱检索、遗忘曲线代谢、情绪判读与生活回路，并可开脑图窗口观察。",
+        category=CATEGORY_INTELLIGENCE,
+        search_aliases=("记忆脑", "长期记忆", "脑图", "遗忘曲线", "向量检索", "memory brain"),
+        requires=("chat",),
+        optional_deps=("voice",),
+        menu_action_ids=(),
+        config_keys=("memory_brain",),
+        needs_network=True,  # 提炼/情绪判读走 chat provider，向量降级也可能触网
+        needs_paid=False,
+        needs_external_process=False,
+        batch=BATCH_THIRD,
+        entry_names=("脑图窗口与对话记忆的增强检索/代谢/情绪",),
     ),
     # ============================================================ 第三批：联动
     # Agent 联动 agent_link —— ENTRY-INVENTORY §agent_link

@@ -83,6 +83,36 @@ recovery
 
 ## 变更记录
 
+### 2026-11-07 — 新增可停用模块「记忆脑」（`memory_brain`）与一棵嵌套配置字典
+
+本刀把 Phase 2–4 的只读记忆旁路（向量/图谱检索、FSRS 遗忘代谢、情绪判读、生活回路、
+脑图窗口/回放）作为一个**可停用功能模块**登记进激活层，并落一棵与之配套的嵌套配置
+字典。它**不改任何既有键**的默认值、归属与保存语义；模块默认**关**（既不在迁移基线、
+纯核心新装也不开启），关掉 = 一条会读写本地记忆磁盘的旁路整条不装配。
+
+| 项 | 本刀口径 |
+|---|---|
+| 模块登记 | `pet/features.py` 加 `memory_brain` FeatureSpec：`category=智能`、`batch=3`、`requires=("chat",)`（提炼/检索原料来自对话链路）、`optional_deps=("voice",)`、`menu_action_ids=()` 并进 `MENU_LESS_FEATURES`（入口是功能页卡片 + 脑图窗口，无独立右键动作，同 `file_interpret`/`stream_capture`/`cross_screen` 先例）。功能页卡片由 `all_features()` 数据驱动自动出现，无需新增卡片代码 |
+| 默认关如何成立 | **不进 `MIGRATION_BASELINE`**：升级用户不被静默塞一条读写磁盘的旁路，纯核心新装也不凭空多一个默认开的模块。`test_features::test_migration_baseline_is_all_ids_in_order` 相应从「基线 == 全集」改成「基线是 `all_features()` 的有序子集」；`test_settings_features` / `test_feature_modules_gating` 里「未判定安装 = 全激活」的旧不变量改为「= 迁移基线，基线外模块默认关」 |
+| 新增键 | 一棵嵌套字典 `memory_brain`（`_default_memory_brain_data`：`trace_retention_days` / `life_loop_enabled` / `recall_per_day` / `cooldown_days` / `quiet_hours`），走 reload 专门合并路径 `_merge_memory_brain_data`，与 `file_interpret`/`proactive_screen` 同规（进 `test_config_schema` 的 `SPECIAL_CASED_KEYS`，不进普通白名单）。这些是激活后的**子行为参数**：`life_loop_enabled` 是生活回路子开关，**不作模块激活判据**（对齐 `dynamic_island.enabled` 的教训——激活只认 `feature_activation`） |
+| 归属 | 键唯一归 `memory_brain`（`test_feature_modules_gating::test_every_action_and_key_has_single_owner` 一键一主）；`config_keys=("memory_brain",)` 整棵字典登记一处，子键不再单列（与 `chat`/`dynamic_island` 同口径） |
+| 设置页 | **不新增设置行**：本刀只给「功能」页一张卡片（模块级开关）；子键当前无 UI 行，仅由接线读默认值 + 用户手改 `config.json` 调整（同 `mem_*`、`divination_state`、`anim_menu_stay_open` 这类「有键无行」先例），默认值唯一声明处是 `_default_memory_brain_data` |
+| 保存时机 | 既有：`feature_activation` 仍走功能页 staged 写回；`memory_brain` 子键由接线侧一次性落盘（Phase 5 接线），不新增保存路径 |
+| 恢复 / 失败面 | 门控关 = 不构造服务、不起定时器、不写轨迹（激活层「门控挡在构造之前」）；子键缺失/脏值由 `_merge_memory_brain_data` 回落默认，`LifeLoop`/`BrainFeed` 自身再对越界值夹取；损坏不冒充新装（`normalize_enabled` 语义不变） |
+
+准出对应：
+
+1. **契约**：新模块 id、依赖边（chat 硬依赖 / voice 可选）、默认关（不进基线）、归属唯一、
+   保存语义逐条见上表；无旧键/旧入口需要去向（`memory_brain` 是全新键）。
+2. **TDD**：`test_features`（EXPECTED_IDS +batch3 + 基线子集化）、`test_settings_features`（17 卡 /
+   基线默认 pending）、`test_feature_modules_gating`（未判定=基线 + 一键一主）、`test_config_schema`（SPECIAL_CASED_KEYS +memory_brain）先红后绿；
+   脑图/回放另有 `test_brain_map_view` / `test_brain_replay`。
+3. **布局与可访问性**：功能卡片是既有 `FeatureCard`+`ToggleSwitch`（无新 QSS、无新 SettingRow），
+   带 `accessibleName`「启用记忆脑」。
+4. **跨平台**：模块清单是静态数据，无平台分支；三端同建。
+5. **视觉与文档**：本记录即变更条目；交付证据见 `PR-REPORT-MEMORY-BRAIN-PHASE5-2026-11-07.md`
+   并在 `INDEX.md`「PR 报告存档」登记。
+
 ### 2026-11-04 — 复杂互动增补：6 个全局开关键 + 「进阶互动」子菜单 + 两条新命令 id
 
 本刀在 2026-11-03 可爱互动三链**之上**再加六条增量链（摸头揉搓 / 视线跟随 / 抛掷反应 / 投喂饥饿 / 心情亲密度 / 小跟班「心心」），**新增 6 个持久键**（全部与 `cute_*` 同口径的进程级全局键），既有点击/拖拽/弹弓/可爱互动三链一字不改。每条链都是**只在识别出新语义时追加演出/台词**：关掉开关 = 回到改动前的行为，可当回归兜底。

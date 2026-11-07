@@ -42,6 +42,7 @@ EXPECTED_IDS = {
     "system_tools",
     "stream_capture",
     "cross_screen",
+    "memory_brain",
 }
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -138,7 +139,7 @@ class TestInventory:
         declared = {
             1: {"weather", "divination", "todo", "festival"},
             2: {"voice", "music"},
-            3: {"chat", "file_interpret", "vision", "proactive", "agent_link", "dynamic_island"},
+            3: {"chat", "file_interpret", "vision", "proactive", "memory_brain", "agent_link", "dynamic_island"},
             4: {"quick_launch", "system_tools", "stream_capture", "cross_screen"},
         }
         for batch, ids in declared.items():
@@ -187,11 +188,14 @@ class TestQuerySurface:
 
     def test_migration_baseline_is_all_ids_in_order(self):
         # 注意：这张表刻意写死（老用户升级继承历史全集，新模块默认关）。
-        # 以后新增模块时本断言会红——那时必须显式决定它不进基线，并把这里
-        # 改成 `set(MIGRATION_BASELINE) <= set(FEATURES)`。
-        assert MIGRATION_BASELINE == tuple(spec.id for spec in features.all_features())
+        # 新模块（如 2026-11 memory_brain）不进基线：升级用户不被静默塞新功能，
+        # 纯核心新装也不凭空多一个默认开的模块。于是基线是 `all_features()` 的
+        # **有序子集**（保留实施顺序），不再与全集相等。
+        ordered_all = [spec.id for spec in features.all_features()]
+        baseline_set = set(MIGRATION_BASELINE)
+        assert MIGRATION_BASELINE == tuple(fid for fid in ordered_all if fid in baseline_set)
         assert len(set(MIGRATION_BASELINE)) == len(MIGRATION_BASELINE)
-        assert set(MIGRATION_BASELINE) == set(FEATURES)
+        assert set(MIGRATION_BASELINE) <= set(FEATURES)
 
 
 # ---------------------------------------------------------------- 启用集合归一化

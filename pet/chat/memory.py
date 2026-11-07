@@ -224,6 +224,28 @@ def _clean_keyword_list(value: Any) -> list[str]:
     return cleaned
 
 
+#: 人物账本字段（记忆脑 Phase 1）：ops 里带上这些键时原样并入条目，缺省不写、
+#: 老条目读取即兼容（不迁移、不改写老文件）。语义校验（cat ∈ KINDS 等）在上游
+#: ``pet/brain`` 提炼侧完成，这里只做类型护栏 + 长度截断，避免脏值落盘。
+_LEDGER_KEYS = ("person", "cat", "due")
+_LEDGER_BOOL_KEYS = ("core",)
+_LEDGER_TEXT_CHARS = 80
+
+
+def _clean_ledger(item: dict) -> dict:
+    """从一条 op 里挑出合法的账本字段（缺省返回空 dict，不改老行为）。"""
+    out: dict[str, Any] = {}
+    for key in _LEDGER_KEYS:
+        if key in item:
+            value = str(item.get(key) or "").strip()
+            if value:
+                out[key] = value[:_LEDGER_TEXT_CHARS]
+    for key in _LEDGER_BOOL_KEYS:
+        if key in item:
+            out[key] = bool(item.get(key))
+    return out
+
+
 def _keyword_jaccard(left: str, right: str) -> float:
     """两条文本的关键词 Jaccard（与 ``extract_keywords`` 同一口径）。"""
     left_keywords = set(extract_keywords(left))
@@ -796,7 +818,7 @@ class ChatMemory:
                 normalize_layer(item.get("layer")) if item.get("layer") else None
             )
             keywords = _clean_keyword_list(item.get("keywords"))
-            normalized.append((op, text, explicit_layer, keywords))
+            normalized.append((op, text, explicit_layer, keywords, _clean_ledger(item)))
         if not normalized:
             return False
         with self._lock:
@@ -813,7 +835,7 @@ class ChatMemory:
                 added: list[dict[str, Any]] = []
                 manual = str(source or "").strip().lower() == "manual"
                 changed = False
-                for op, text, explicit_layer, keywords in normalized:
+                for op, text, explicit_layer, keywords, ledger in normalized:
                     found = next((e for e in entries if str(e.get("text", "")) == text), None)
                     if op == "FORGET":
                         if found is not None:
@@ -855,6 +877,8 @@ class ChatMemory:
                         if manual and layer_of(found) == "topic" and (
                                 restored or not is_archived(found, moment)):
                             found["last_hit_at"] = now
+                        if ledger:
+                            found.update(ledger)
                         entries.remove(found)
                         entries.insert(0, found)
                         changed = True
@@ -875,6 +899,8 @@ class ChatMemory:
                     }
                     if entry_layer == "topic":
                         entry["last_hit_at"] = now
+                    if ledger:
+                        entry.update(ledger)
                     entries.insert(0, entry)
                     added.append(entry)
                     changed = True

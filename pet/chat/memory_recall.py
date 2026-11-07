@@ -29,7 +29,7 @@ import threading
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 
 LAYERS = ("user", "fact", "lesson", "topic")
 DEFAULT_LAYER = "fact"
@@ -58,6 +58,10 @@ BM25_B = 0.6
 #: 相对门槛：只保留本轮最高分 25% 以上的条目，门槛随语料自适应。
 #: v2c 误注入基线（20 条真实风格记忆 × 30 句无关闲聊）实测仍为 1/30。
 RELATIVE_MIN_RATIO = 0.25
+
+#: 多路 RRF 融合的名次平滑常数（对齐源 ``search.rrf`` / ``recall._rrf`` 的 ``k=60``）：
+#: 融合只看名次 ``1 / (k + rank)``，各路分数尺度不同（余弦 vs bm25）也无需重新调参。
+RRF_K = 60
 
 _QUERY_KEYWORD_LIMIT = 64
 _SECONDS_PER_DAY = 86400.0
@@ -459,6 +463,114 @@ def recall(
     return RecallResult(entries=included, text=text, seen=frozenset(updated))
 
 
+# ---------------------------------------------------------------- 多路 RRF 融合（Phase 2 大脑中枢）
+#: 额外检索路：既可是已算好的 ``entry_id`` 有序列表，也可是 ``(query, entries) -> ids``
+#: 的可调用（向量 / 图谱 / pending / 摘要路由由 ``pet.brain`` 侧装配，本模块只负责融合）。
+RouteProvider = Callable[[str, list], Sequence[str]] | Sequence[str]
+
+
+def rrf(
+    lists: dict[str, Sequence[str]],
+    k: int = RRF_K,
+) -> list[tuple[str, float, list[str]]]:
+    """Reciprocal Rank Fusion：只看名次，``1 / (k + rank)`` 跨路相加（对齐源 ``search.rrf``）。
+
+    返回 ``[(id, fused_score, [命中它的路名, ...])]`` 按融合分降序；同分按 id 升序保证
+    确定性。纯函数、零网络、不碰磁盘——可被单测直接钉住名次单调性。
+    """
+    score: dict[str, float] = {}
+    src: dict[str, list[str]] = {}
+    for name, ids in lists.items():
+        for rank, cid in enumerate(ids, start=1):
+            score[cid] = score.get(cid, 0.0) + 1.0 / (k + rank)
+            src.setdefault(cid, []).append(name)
+    return sorted(
+        ((cid, s, src[cid]) for cid, s in score.items()),
+        key=lambda item: (-item[1], item[0]),
+    )
+
+
+def recall_fused(
+    entries: list[dict[str, Any]],
+    query: str,
+    *,
+    routes: dict[str, RouteProvider] | None = None,
+    seen: frozenset[str] | set[str] | None = None,
+    now: datetime | None = None,
+    turn_index: int = 2,
+    top_k: int = RECALL_TOP_K,
+    char_limit: int = RECALL_CHAR_LIMIT,
+    rrf_k: int = RRF_K,
+) -> RecallResult:
+    """大脑中枢的多路检索：内置 BM25 路 + 可插拔的额外路，一并 RRF 融合。
+
+    与 :func:`recall` 的分工：``recall`` 是纯关键词单路（保持逐字节不变、老调用方零
+    风险）；``recall_fused`` 是 Phase 2 的新入口，``routes`` 缺省为空即**等价于单路
+    BM25**——这正是源项目「memory-rag 不在时退回关键词」的降级形态。
+
+    ``routes`` 的每一项：名字 → 已算好的 ``entry_id`` 有序列表，或 ``(query, entries) -> ids``
+    可调用。**任一路抛异常 / 返回空只丢那一路，绝不整体失败**（沿用源逐路降级纪律）。
+    注入纪律与 ``recall`` 同源：首轮恒空；``user`` 层与归档 ``topic`` 不参与按需命中；
+    已见前 2 条恒注入、第 3 条起跳过已见；空命中不落占位。
+    """
+    seen_ids = frozenset(str(item) for item in (seen or ()))
+    if int(turn_index) <= 1:
+        return RecallResult(seen=seen_ids)
+    moment = _now(now)
+    idf, avgdl = _corpus_stats(
+        [entry for entry in entries if not is_archived(entry, moment)])
+    by_key: dict[str, dict[str, Any]] = {}
+    for entry in entries:
+        key = _entry_key(entry)
+        if key:
+            by_key.setdefault(key, entry)
+
+    lists: dict[str, list[str]] = {}
+    # ① BM25（内置，带相对门槛：只保留本轮最高分 25% 以上，与 recall 同口径）。
+    ranked = rank_entries(entries, query, now=moment, idf=idf, avgdl=avgdl)
+    if ranked:
+        cutoff = ranked[0][0] * RELATIVE_MIN_RATIO
+        bm25_ids = [_entry_key(entry) for score, entry in ranked if score >= cutoff]
+        bm25_ids = [key for key in bm25_ids if key]
+        if bm25_ids:
+            lists["bm25"] = bm25_ids
+    # ② 额外路：逐路 try/except，失败只丢那一路。
+    for name, provider in (routes or {}).items():
+        if name == "bm25":
+            continue
+        try:
+            raw_ids = provider(query, entries) if callable(provider) else provider
+            route_ids = [str(item) for item in (raw_ids or ()) if str(item).strip()]
+        except Exception:  # noqa: BLE001 - 任一路异常只丢那一路，绝不整体失败
+            continue
+        if route_ids:
+            lists[name] = route_ids
+    if not lists:
+        return RecallResult(seen=seen_ids)
+
+    fused = rrf(lists, rrf_k)
+    candidates: list[dict[str, Any]] = []
+    for cid, _score, _src in fused:
+        entry = by_key.get(cid)
+        if entry is None or is_archived(entry, moment) or layer_of(entry) == "user":
+            continue
+        candidates.append(entry)
+    selected: list[dict[str, Any]] = []
+    for index, entry in enumerate(candidates):
+        if len(selected) >= max(1, int(top_k)):
+            break
+        entry_key = _entry_key(entry)
+        if index < 2 or entry_key not in seen_ids:
+            selected.append(entry)
+    if not selected:
+        return RecallResult(seen=seen_ids)
+    text, included = _render_entries(_RECALL_HEADER, selected, char_limit)
+    if not included:
+        return RecallResult(seen=seen_ids)
+    updated = seen_ids | {_entry_key(entry) for entry in included}
+    return RecallResult(entries=included, text=text, seen=frozenset(updated))
+
+
 # ---------------------------------------------------------------- 已见去重
 _SEEN_LOCK = threading.Lock()
 _SEEN: OrderedDict[tuple[str, str], frozenset[str]] = OrderedDict()
@@ -474,6 +586,36 @@ def _history_key(history: list[Any] | tuple[Any, ...] | None) -> str:
         or getattr(first, "created_at", "")
         or ""
     )
+
+
+# ---------------------------------------------------- Phase 5 门控接线接缝（memory_brain）
+#: 额外检索路装配器 ``routes_builder: (query, entries) -> {name: provider}``。默认 ``None``
+#: → ``augment_for_turn`` 走单路 ``recall``，**纯核心逐字节不变**；``pet.brain.runtime`` 仅在
+#: ``memory_brain`` 激活时注册、关闭时注销。装配抛异常一律退回单路（绝不断对话）。
+#: 命中观察者 ``hit_observer(list[str])``：每轮把被注入条目 id 再报一次，供 FSRS 代谢复习
+#: 排队（只入队、不落盘）；默认 ``None`` 不调用。两者共用一把锁，读写都在 GUI 线程微秒级完成。
+_ROUTER_LOCK = threading.Lock()
+_ROUTES_BUILDER: Callable[[str, list], dict] | None = None
+_HIT_OBSERVER: Callable[[list[str]], Any] | None = None
+
+
+def set_routes_builder(builder: Callable[[str, list], dict] | None) -> None:
+    """注册/注销多路检索装配器（``None`` 注销）。由 brain runtime 在门控内调用。"""
+    global _ROUTES_BUILDER
+    with _ROUTER_LOCK:
+        _ROUTES_BUILDER = builder
+
+
+def set_hit_observer(observer: Callable[[list[str]], Any] | None) -> None:
+    """注册/注销命中观察者（``None`` 注销）。由 brain runtime 在门控内调用。"""
+    global _HIT_OBSERVER
+    with _ROUTER_LOCK:
+        _HIT_OBSERVER = observer
+
+
+def _router_state() -> tuple:
+    with _ROUTER_LOCK:
+        return _ROUTES_BUILDER, _HIT_OBSERVER
 
 
 def augment_for_turn(
@@ -511,21 +653,36 @@ def augment_for_turn(
         return ""
     with _SEEN_LOCK:
         seen = _SEEN.get(session, frozenset())
-    result = recall(entries, query, seen=seen, now=now, turn_index=2)
+    builder, observer = _router_state()
+    if builder is not None:
+        try:
+            extra_routes = builder(query, entries) or {}
+        except Exception:  # noqa: BLE001 - 装配额外路失败退回单路，绝不断对话
+            extra_routes = {}
+        result = recall_fused(
+            entries, query, routes=extra_routes, seen=seen, now=now, turn_index=2)
+    else:
+        # 纯核心 / memory_brain 关闭：单路 BM25，逐字节不变。
+        result = recall(entries, query, seen=seen, now=now, turn_index=2)
     if result.seen:
         with _SEEN_LOCK:
             _SEEN[session] = result.seen
             _SEEN.move_to_end(session)
             while len(_SEEN) > _SEEN_MAX_SESSIONS:
                 _SEEN.popitem(last=False)
+    # 发版交叉审 M1：上报全部被注入条目的 id，不只 topic——fact/lesson 的
+    # hits 也要累计（淘汰与注入排序都看 hits）；``last_hit_at`` 的刷新仍
+    # 只留给 topic（``_apply_hit_batch`` 内部分层判断）。空列表仍会触发一次
+    # 低频归档巡检（v2b 盲审 F）。
+    hit_ids = [str(entry.get("id", "")) for entry in result.entries]
     if note_hits is not None:
-        # 发版交叉审 M1：上报全部被注入条目的 id，不只 topic——fact/lesson 的
-        # hits 也要累计（淘汰与注入排序都看 hits）；``last_hit_at`` 的刷新仍
-        # 只留给 topic（``_apply_hit_batch`` 内部分层判断）。空列表仍会触发一次
-        # 低频归档巡检（v2b 盲审 F）。
-        hit_ids = [str(entry.get("id", "")) for entry in result.entries]
         try:
             note_hits(hit_ids)
         except Exception:  # noqa: BLE001 - 命中记录失败绝不打断对话
+            pass
+    if observer is not None:
+        try:
+            observer(hit_ids)
+        except Exception:  # noqa: BLE001 - 命中观察失败绝不影响注入
             pass
     return result.text

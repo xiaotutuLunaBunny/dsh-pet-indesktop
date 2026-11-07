@@ -417,6 +417,31 @@ def _merge_file_interpret_data(raw: Any) -> dict:
     return result
 
 
+def _default_memory_brain_data() -> dict:
+    """记忆脑（memory_brain）默认值；消费方 `pet/brain/*` 与 `pet/app.py` 接线。
+
+    模块激活只认 `feature_activation`（默认关：纯核心与升级都不静默开启会读写本地
+    记忆磁盘的旁路）；这里的是激活后的子行为参数：
+    - `trace_retention_days`：只读轨迹 JSONL 的保留天数（≥1），脑图/回放的原料；
+    - `life_loop_enabled`：生活回路（忽然想起/到期约定）子开关，非激活判据；
+    - `recall_per_day` / `cooldown_days` / `quiet_hours`：透传 `LifeLoop` options。
+    """
+    return {
+        "trace_retention_days": 7,
+        "life_loop_enabled": True,
+        "recall_per_day": 2,
+        "cooldown_days": 7,
+        "quiet_hours": [3, 8],
+    }
+
+
+def _merge_memory_brain_data(raw: Any) -> dict:
+    result = _default_memory_brain_data()
+    if isinstance(raw, dict):
+        result.update(raw)
+    return result
+
+
 def _default_chat_data():
     return {
         "enabled": True,
@@ -1298,6 +1323,7 @@ class Config:
             "proactive_screen": _default_proactive_screen_data(),
             "agent_link": _default_agent_link_data(),
             "file_interpret": _default_file_interpret_data(),
+            "memory_brain": _default_memory_brain_data(),
             "chat_ui_style": "modern",  # modern / classic（仅聊天窗口保留双实现）
             "chat_follow_pet": False,  # 聊天窗口是否跟随桌宠移动
             "system_notifications_enabled": True,  # 对话完成/失败/需要授权时弹桌面系统通知
@@ -1703,6 +1729,8 @@ class Config:
             self.data["agent_link"] = _merge_agent_link_data(raw["agent_link"])
         if "file_interpret" in raw:
             self.data["file_interpret"] = _merge_file_interpret_data(raw["file_interpret"])
+        if "memory_brain" in raw:
+            self.data["memory_brain"] = _merge_memory_brain_data(raw["memory_brain"])
         self._migrate_click_sound_config(raw)
         self._migrate_decode_broker_config(raw)
         self._migrate_menu_template_config(raw)
@@ -2294,6 +2322,7 @@ class Config:
             "drop_gravity",
             "agent_link",
             "file_interpret",
+            "memory_brain",
             "idle_low_fps_enabled",
             "idle_low_fps_threshold",
             "media_prewarm",

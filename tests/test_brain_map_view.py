@@ -1,0 +1,129 @@
+# -*- coding: utf-8 -*-
+"""Phase 5 · Qt 原生脑图 widget（``pet/brain/map_view.py``）的落位与门控回归。
+
+用真实 ``QGraphicsView`` 场景，offscreen 下断言：静态图铺满 13 脑区、事件光点落进
+正确的脑区矩形、删除跟随按编号清光点、快照 provider 刷新存储脑区角标，以及
+``bind_bus`` 在 ``memory_brain`` 未激活时**不连接信号、不计 viewer**（对齐"门控
+挡在构造之前"的纪律）。时序用 ``processEvents`` 事件同步，不做固定 sleep。
+"""
+from __future__ import annotations
+
+import pytest
+
+pytest.importorskip("PySide6")
+
+from PySide6.QtCore import QCoreApplication  # noqa: E402
+
+from pet.brain import bus as bus_mod  # noqa: E402
+from pet.brain.bus import BrainBus  # noqa: E402
+from pet.brain.constants import REGION_IDS  # noqa: E402
+from pet.brain.map_view import REGION_LAYOUT, BrainMapWidget  # noqa: E402
+
+
+def _app():
+    from PySide6.QtWidgets import QApplication
+
+    return QApplication.instance() or QApplication([])
+
+
+@pytest.fixture
+def widget(tmp_path):
+    _app()
+    w = BrainMapWidget(point_ttl_ms=0)  # 关掉淡出，光点常驻，便于断言
+    yield w
+    w.unbind_bus()
+
+
+def test_layout_covers_every_region(widget):
+    # 每个脑区都画得出胶囊，且布局表与 REGIONS 一一对应（缺一即布局漂移）。
+    assert set(REGION_LAYOUT) == set(REGION_IDS)
+    assert set(widget.region_ids()) == set(REGION_IDS)
+    for region in REGION_IDS:
+        assert not widget.region_scene_rect(region).isNull()
+
+
+def test_event_lands_a_point_inside_its_region(widget):
+    widget.handle_event({"id": 7, "type": "recall", "region": "core", "nodes": ["ltm:1"]})
+    assert widget.active_point_count("core") >= 1
+    assert widget.point_inside_region("core")
+    # 命中脉冲与散落：另一个脑区不受影响。
+    assert widget.flash_for("core") > 0.0
+    assert widget.active_point_count("limbic") == 0
+
+
+def test_unknown_region_event_is_ignored(widget):
+    widget.handle_event({"id": 1, "type": "recall", "region": "nope"})
+    assert widget.active_point_count() == 0
+
+
+def test_drop_removes_points_carrying_the_node(widget):
+    widget.handle_event({"id": 2, "type": "remember", "region": "hippo", "nodes": ["ltm:gone"]})
+    widget.handle_event({"id": 3, "type": "remember", "region": "hippo", "nodes": ["ltm:keep"]})
+    assert widget.active_point_count("hippo") == 2
+    widget.handle_event({"drop": True, "nodes": ["ltm:gone"], "key": None, "reload": False})
+    # 只清带这个编号的那个光点，另一个留着。
+    assert widget.active_point_count("hippo") == 1
+
+
+def test_snapshot_provider_refreshes_storage_region_counts(widget):
+    widget._snapshot_provider = lambda: {"ltm": 42, "graph": 7}
+    widget.refresh_counts()
+    assert widget.node_count_for("ltm") == 42
+    assert widget.node_count_for("graph") == 7
+    # 非存储脑区不接节点角标。
+    assert widget.node_count_for("input") is None
+
+
+def test_snapshot_provider_error_is_swallowed(widget):
+    def boom():
+        raise RuntimeError("store down")
+
+    widget._snapshot_provider = boom
+    widget.refresh_counts()  # 绝不抛回调用方
+    assert widget.node_count_for("ltm") is None
+
+
+def test_set_activity_counts(widget):
+    widget.set_activity_counts({"input": 5, "core": 3})
+    assert widget.activity_for("input") == 5
+    assert widget.activity_for("core") == 3
+    assert widget.activity_for("life") == 0
+
+
+def _pump():
+    for _ in range(30):
+        QCoreApplication.processEvents()
+
+
+def test_bind_bus_gated_off_connects_nothing(tmp_path):
+    bus_mod.reset_bus_for_tests()
+    _app()
+    bus = BrainBus(state_dir=tmp_path, is_active=lambda: True)
+    w = BrainMapWidget(is_active=lambda fid: False, point_ttl_ms=0)
+    try:
+        w.bind_bus(bus)  # memory_brain 未激活：不接信号、不 attach viewer
+        bus.attach()      # 手动造一个 viewer 让 feed 真的投递原文
+        bus.emit("search", {"key": "chat:u1", "region": "core"})
+        _pump()
+        assert w.active_point_count() == 0  # 没连上，收不到
+    finally:
+        w.unbind_bus()
+        bus.close()
+        bus_mod.reset_bus_for_tests()
+
+
+def test_bind_bus_active_delivers_via_queued_signal(tmp_path):
+    bus_mod.reset_bus_for_tests()
+    _app()
+    bus = BrainBus(state_dir=tmp_path, is_active=lambda: True)
+    w = BrainMapWidget(is_active=lambda fid: True, point_ttl_ms=0)
+    try:
+        w.bind_bus(bus)  # 激活：连接 + attach（feed 开始组装原文）
+        # search → core 脑区
+        bus.emit("search", {"key": "chat:u1", "data": {"text": "x"}})
+        _pump()
+        assert w.active_point_count("core") >= 1
+    finally:
+        w.unbind_bus()
+        bus.close()
+        bus_mod.reset_bus_for_tests()

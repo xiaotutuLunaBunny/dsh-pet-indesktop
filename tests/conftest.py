@@ -103,6 +103,31 @@ def _reset_feature_activation_snapshot():
 
 
 @pytest.fixture(autouse=True)
+def _reset_brain_runtime_seams():
+    """记忆脑运行时的进程级接缝与后台线程跨用例回收（门控纪律的测试边界）。
+
+    门控快照未冻结时 ``is_active`` 恒真，走 ``AppShell.start()`` 的用例（乃至
+    直接 ``BrainRuntime()`` 的用例）会真构造记忆脑运行时：它向 ``memory_recall``
+    注册 routes builder / hit observer（**进程级全局**，会把后续 ``augment_for_turn``
+    从单路 ``recall`` 切成 ``recall_fused``）并起一条后台 daemon。不回收就会按用例
+    先后顺序污染同进程后续记忆检索断言、并泄漏线程（对齐“不赌测试枚举顺序”纪律）。
+    每测后注销接缝 + 复位单例（``close`` 会停 QTimer、有界 join worker）。
+    """
+    yield
+    try:
+        from pet.brain import runtime as brain_runtime
+        brain_runtime.reset_runtime_for_tests()
+    except Exception:
+        pass
+    try:
+        from pet.chat import memory_recall
+        memory_recall.set_routes_builder(None)
+        memory_recall.set_hit_observer(None)
+    except Exception:
+        pass
+
+
+@pytest.fixture(autouse=True)
 def _no_modal_message_boxes(monkeypatch):
     from PySide6.QtWidgets import QMessageBox
 

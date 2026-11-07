@@ -637,6 +637,10 @@ class PetInstance:
         # 网络信息（issue #172）：右键菜单入口 → 进程级弹窗（overlay 侧由
         # SpriteMenuFacade.on_network_info 走同一方法）。
         win.on_network_info = self._slot_wrap(self.shell.open_network_info)
+        # 记忆脑图（memory_brain）：右键菜单「打开脑图」→ 进程级非模态窗（overlay
+        # 侧由 SpriteMenuFacade.on_open_brain_map 走同一 seam）。门控在 AppShell 内
+        # 挡在任何 import/懒建之前，未激活时这里挂了也只会 logging.info 后 return。
+        win.on_open_brain_map = self._slot_wrap(self.shell.open_brain_map)
         win.on_voice_chime_now = self._slot_wrap(self.shell.trigger_voice_chime_now)
         win.on_toggle_voice_chime = self._slot_wrap(self.shell.toggle_voice_chime)
         # 点击自言自语的朗读走同一条音频通道（AppShell 持有，进程内唯一）。
@@ -1389,6 +1393,9 @@ class AppShell:
         # 网络信息弹窗（issue #172）：进程级单例、非模态。数据只在打开时取一次
         # （后台线程），故不需要常驻服务；窗口销毁即置空。
         self.network_info_dialog = None
+        # 记忆脑图窗（memory_brain）：进程级单例、非模态。门控挡在开窗之前
+        # （见 open_brain_map），未激活时这里恒为 None、不 import pet.brain。
+        self.brain_map_dialog = None
         if self._todo_wanted():
             self._ensure_todo_service()
         # 语音报时：进程级单例（多窗共用调度器）。默认关闭（2026-09-19 起，
@@ -4983,6 +4990,68 @@ class AppShell:
         """
         if getattr(self, "network_info_dialog", None) is dialog:
             self.network_info_dialog = None
+
+    def open_brain_map(self) -> None:
+        """打开「记忆脑图」窗（非模态单例；memory_brain 门控挡在任何 import/懒建之前）。
+
+        与 :meth:`_sync_brain_runtime` 同口径：``is_active("memory_brain")`` 假时**直接
+        return**——连 ``pet.brain`` 都不 import、不建窗口、不接 bus（未激活时主路径与
+        常驻开销逐字节不变）。激活时才确保运行时已构造（幂等），从中复用进程级 bus，
+        取不到再现取只读句柄（:func:`pet.brain.bus.get_bus` 本身是进程级单例）。
+        """
+        if not feature_activation_mod.is_active("memory_brain"):
+            logging.info("记忆脑模块未激活，忽略「打开脑图」请求")
+            return
+        self._sync_brain_runtime()
+        from .brain.bus import get_bus
+        from .brain.map_window import BrainMapDialog
+
+        config_dir = getattr(self.config, "dir", None)
+        instance_id = str(getattr(self.config, "instance_id", "") or "")
+        character = str(self._identity_config().get("character", catalog.DEFAULT_CHARACTER))
+        runtime = getattr(self, "_brain_runtime", None)
+        bus = getattr(runtime, "_bus", None) if runtime is not None else None
+        if bus is None and config_dir is not None:
+            bus = get_bus(Path(config_dir) / "brain")
+
+        dialog = getattr(self, "brain_map_dialog", None)
+        if dialog is not None and not shiboken6.isValid(dialog):
+            dialog = None
+            self.brain_map_dialog = None
+        if dialog is None:
+            # parent 必须是 QWidget：overlay 拓扑下 self.win 是 sprite 壳（QObject），
+            # 直接当 parent 会在 QDialog 构造期 TypeError（同网络信息小窗）。
+            parent = self.win
+            dialog = BrainMapDialog(
+                parent if isinstance(parent, QWidget) else None,
+                config_dir=config_dir,
+                instance_id=instance_id,
+                character=character,
+                bus=bus,
+                is_active=feature_activation_mod.is_active,
+            )
+            dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+            dialog.finished.connect(self._brain_map_finished)
+            # 父窗销毁不一定发 finished，但一定发 destroyed：用带身份的收口兜住，
+            # 避免单例长期指向失效对象（同 network_info）。
+            dialog.destroyed.connect(
+                lambda *_args, owner=self, target=dialog:
+                    owner._brain_map_destroyed(target))
+            self.brain_map_dialog = dialog
+        inst = self.instance
+        if inst is not None:
+            inst._present_dialog(dialog)
+        else:
+            dialog.show()
+
+    def _brain_map_finished(self, _result: int) -> None:
+        """正常关闭：释放单例（必要时由 destroyed 再兜一次）。"""
+        self.brain_map_dialog = None
+
+    def _brain_map_destroyed(self, dialog) -> None:
+        """脑图窗销毁时收口单例；**只认当前持有的那一个**（身份核对同 network_info）。"""
+        if getattr(self, "brain_map_dialog", None) is dialog:
+            self.brain_map_dialog = None
 
     def trigger_voice_chime_now(self, text: str = "") -> None:
         """手动报时：设置页试听入口与菜单编排加回的「立即报时」共用（该菜单项默认隐藏）。

@@ -95,6 +95,50 @@ def _pump():
         QCoreApplication.processEvents()
 
 
+def test_set_snapshot_builds_3d_model(widget):
+    from pet.brain import map_examples, map_snapshot
+
+    snap = map_examples.build_example_snapshot()
+    map_snapshot.enrich_with_decay(snap, now_ms=1_760_000_000_000.0)
+    widget.set_snapshot(snap)
+    assert widget._model is not None
+    assert widget._model["stats"]["nodes"] > 0
+    # 13 区 hub 都在模型里，core 作为默认选中。
+    hubs = widget._model["regions"]["hub"]
+    assert set(hubs) == set(REGION_IDS)
+    assert widget._selected_index == hubs["core"]
+    _pump()
+
+
+def test_camera_and_time_api(widget):
+    from pet.brain import map_examples
+
+    widget.set_snapshot(map_examples.build_example_snapshot())
+    widget.focus_region("graph")
+    assert widget.selected_region() == "graph"
+    widget.set_day(300)
+    assert widget._day == 300
+    widget.reset_view()
+    assert widget._zoom == 1.0
+    widget.set_auto_rotate(False)
+    assert widget._auto_rotate is False
+
+
+def test_select_node_and_play_recall(widget):
+    from pet.brain import map_examples, map_snapshot, recall_model
+
+    snap = map_examples.build_example_snapshot()
+    map_snapshot.enrich_with_decay(snap, now_ms=1_760_000_000_000.0)
+    widget.set_snapshot(snap)
+    some_ref = next(iter(widget._model["node_by_ref"]))
+    widget.select_node(some_ref)
+    assert widget._selected_index == widget._model["node_by_ref"][some_ref]
+    result = recall_model.score_query(snap, "小满 火锅 辣")
+    widget.play_recall(result)
+    assert widget._recall_refs
+    _pump()
+
+
 def test_bind_bus_gated_off_connects_nothing(tmp_path):
     bus_mod.reset_bus_for_tests()
     _app()

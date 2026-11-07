@@ -441,6 +441,18 @@ class SpriteMenuFacade:
         return _first_callable(self._hosts(), ("open_network_info",))
 
     @property
+    def on_open_brain_map(self):
+        """「打开脑图」：``AppShell.open_brain_map``（进程级非模态窗，与窗口版同一方法）。
+
+        与 ``on_network_info`` 同理：脑图按进程级记忆数据装配，与"哪一只宠被右击"无关，
+        故不绑 sprite；但**必须在 facade 上存在**——注册表的可用性判定要求
+        ``on_open_brain_map`` 可调用（``registry._callback_available"on_open_brain_map"``），
+        缺了这个属性 overlay 菜单会静默少一项（门控在 ``open_brain_map`` 内部，未激活时
+        回调存在但一点即 return）。
+        """
+        return _first_callable(self._hosts(), ("open_brain_map",))
+
+    @property
     def on_voice_chime_now(self):
         return _first_callable(self._hosts(), ("trigger_voice_chime_now",))
 

@@ -1,57 +1,53 @@
 # -*- coding: utf-8 -*-
-"""记忆脑图的 Qt 原生 widget（对齐源 ``public/brain.html`` 的 WebGL 脑图，用
-``QGraphicsView`` 重写）。
+"""记忆脑图的 Qt 原生画布：``QGraphicsView`` 之上的**即时模式伪 3D 投影**。
 
-画布上没有 3D：13 个脑区是带圆角的胶囊节点，按「感知在左、加工在中、表达在右」
-的静态布局摆放；脑区之间按 :data:`pet.brain.constants.FLOWS` 画连线；每当
-:mod:`pet.brain.bus` 投来一个事件，就在对应脑区里闪一个光点（可随 TTL 淡出）。
-``ltm`` / ``graph`` / ``decay`` 三个"有真实存储"的脑区可用注入的快照回调把真实
-节点数显示成角标——widget 本身**不构造任何存储**，只在门控激活后由挂点把 provider
-接上。
+对齐源 ``memory-brain-map.html`` 的 WebGL 神经网络观感，但不引 QtWebEngine：
+``QTimer``（~30fps）逐帧推进（自动旋转、神经元闪烁、节点弹性趋位、闪烁回落），
+视口 ``paintEvent`` 手绘——透视投影 ``s = F / (F + z)``（``F = 1100``，逐式平移源
+``proj`` / ``projectAll``），发光精灵图缓存、分类边线（conflict 虚线）、只读外壳环、
+脑区名 / 实体名 / 命中 pill 文本。指针交互：左键拖 = 旋转、滚轮 = 以光标缩放、
+Shift / 中键 = 平移、点击拾取（深度加权）→ 选中回调、hover tooltip。
 
-三条纪律：
+**保留旧公开 API 契约**（``bind_bus`` / ``unbind_bus`` / ``handle_event`` /
+``refresh_counts`` / ``region_scene_rect`` / ``active_point_count`` /
+``point_inside_region`` / ``node_count_for`` / ``activity_for`` / ``flash_for`` /
+``set_activity_counts`` / ``region_ids``）——事件光点与几何查询走一套**与相机无关**
+的 2D 逻辑坐标（:data:`REGION_LAYOUT`），测试据此做确定性断言，3D 旋转不影响它。
 
-- **主路径零影响**：不 ``bind_bus`` 就只是一个静态示意图；订阅的是 ``feed`` 里
-  ``active()``（连着窗口才组装原文）之后的 queued 信号，没窗口时根本不会投递；
-- **门控**：`is_active` 默认接 :func:`pet.feature_activation.is_active`
-  （``memory_brain`` 未注册/未激活 → 关闭时连信号都不接），与其余功能模块同源；
-- **无原文残留**：光点只按 ``region`` 落位、只带 ``nodes`` 编号做删除跟随，从不
-  保存事件 ``data`` 里的正文；删档 ``drop`` 时按编号清掉相关光点。
-
-本模块是脑图包里的 Qt 边界（可 import Qt），被 :mod:`pet.brain.bus` 反向消费的
-关系不存在——它订阅 bus，bus 不认识它。
+三条纪律不变：**主路径零影响**（不 ``bind_bus`` 只是静态示意；订阅 ``feed`` 里
+``active()`` 之后的 queued 信号，没窗口不投递）、**门控**（``is_active`` 默认接
+:func:`pet.feature_activation.is_active`，未激活连信号都不接）、**无原文残留**
+（光点只按 ``region`` 落位、只带 ``nodes`` 编号做删除跟随，从不保存事件正文）。
 """
 from __future__ import annotations
 
 import logging
 import math
-from typing import Callable
+import time
+from typing import Any, Callable
 
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
-from PySide6.QtGui import (QColor, QFont, QLinearGradient, QPainter, QPainterPath,
-                           QPen)
-from PySide6.QtWidgets import (QGraphicsEllipseItem, QGraphicsItem, QGraphicsPathItem,
-                               QGraphicsScene, QGraphicsView, QWidget)
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QPainter, QPen, QRadialGradient, QPixmap
+from PySide6.QtWidgets import QGraphicsScene, QGraphicsView, QToolTip, QWidget
 
 from .. import feature_activation as _fa
+from . import map_layout, time_model
 from .bus import BrainBus
-from .constants import FLOWS, REGION_BY_ID, REGION_IDS
+from .constants import REGION_BY_ID, REGION_IDS
 
 log = logging.getLogger(__name__)
 
-#: 画布逻辑尺寸（脑区中心都落在这个坐标系里，与 widget 实际像素无关）。
+#: 2D 逻辑画布尺寸（事件层 / 几何查询坐标系，与相机无关）。
 CANVAS_W = 1000.0
 CANVAS_H = 760.0
-#: 胶囊默认尺寸（宽 × 高，逻辑单位）。
 CAPSULE_W = 150.0
 CAPSULE_H = 62.0
-#: 光点半径（逻辑单位）。
 POINT_R = 8.0
-#: 单个脑区同时最多保留的光点数（超出丢最旧的，防长跑图堆内存）。
 MAX_POINTS_PER_REGION = 24
 
-#: 脑区静态布局中心（感知在左、加工在中、表达在右）。坐标是"设计常量"，测试据此
-#: 断言光点落进正确的脑区，所以它必须与 REGIONS 的 id 一一对应、缺一不可。
+#: 脑区在 2D 逻辑坐标里的锚点（感知左 / 加工中 / 表达右）。事件光点与几何查询据此
+#: 落位——测试断言"光点落进脑区矩形"依赖它确定、不随 3D 旋转漂移，故必须与
+#: REGIONS 的 id 一一对应、缺一不可。
 REGION_LAYOUT: dict[str, tuple[float, float]] = {
     "input": (90.0, 380.0),
     "vision": (90.0, 170.0),
@@ -68,8 +64,22 @@ REGION_LAYOUT: dict[str, tuple[float, float]] = {
     "introspect": (770.0, 640.0),
 }
 
-#: 展示真实节点角标的脑区（其余脑区只显示活动计数）。
+#: 展示真实节点角标的脑区（其余只显示活动计数）。
 STORAGE_REGIONS = ("ltm", "graph", "decay")
+
+#: 透视投影焦距（平移源 ``F``）与整体偏移（``OFFX`` / ``OFFY``）。
+PROJ_F = map_layout.PROJ_F
+OFFX, OFFY = map_layout.OFFX, map_layout.OFFY
+
+#: 分类边线的基础透明度（平移源 ``EDGE_ALPHA``）。
+EDGE_ALPHA: dict[str, int] = {
+    "intra": 22, "lattice": 16, "me": 40, "rel": 70,
+    "conflict": 110, "flow": 16, "flowhub": 34,
+}
+#: 逐帧常量。
+TICK_MS = 33  # ~30fps
+FLASH_DECAY = 0.86
+SPRING = 0.14  # 节点弹性趋位系数
 
 
 def _capsule_rect(center: tuple[float, float]) -> QRectF:
@@ -77,32 +87,27 @@ def _capsule_rect(center: tuple[float, float]) -> QRectF:
     return QRectF(cx - CAPSULE_W / 2.0, cy - CAPSULE_H / 2.0, CAPSULE_W, CAPSULE_H)
 
 
-def _capsule_path(rect: QRectF) -> QPainterPath:
-    """胶囊（stadium）外轮廓：半径 = 高度的一半，两端是半圆。"""
-    radius = rect.height() / 2.0
-    path = QPainterPath()
-    path.addRoundedRect(rect, radius, radius)
-    return path
+class RegionCapsule:
+    """一个脑区的 2D 逻辑锚 + 状态持有（活动数 / 真实节点数 / 闪烁强度）。
 
+    不再是 ``QGraphicsItem``（渲染改到视口 ``paintEvent`` 手绘），但保留
+    ``rect()`` / ``center()`` / ``boundingRect()`` / ``set_activity`` /
+    ``set_node_count`` / ``pulse`` / ``decay_flash`` 的既有语义，供事件落位、
+    几何查询与只读访问器复用。"""
 
-class RegionCapsule(QGraphicsItem):
-    """一个脑区胶囊：圆角外形 + 显示名 + 活动/节点角标 + 命中闪烁底色。"""
-
-    def __init__(self, region_id: str, center: tuple[float, float], parent=None) -> None:
-        super().__init__(parent)
+    def __init__(self, region_id: str, center: tuple[float, float]) -> None:
         self.region_id = region_id
         meta = REGION_BY_ID.get(region_id, {})
         self.display_name = str(meta.get("name") or region_id)
         self.base_color = QColor(str(meta.get("color") or "#888888"))
         self._rect = _capsule_rect(center)
-        self._path = _capsule_path(self._rect)
         self._center = QPointF(center[0], center[1])
-        self._activity = 0        # 今日事件数（feed.region_counts 灌入）
-        self._node_count: int | None = None  # 真实节点数（仅存储脑区）
-        self._flash = 0.0         # 0..1 命中闪烁强度，随时间回落
+        self._activity = 0
+        self._node_count: int | None = None
+        self._flash = 0.0
 
     # ------------------------------------------------------------ 几何
-    def boundingRect(self) -> QRectF:  # noqa: N802 - Qt 命名
+    def boundingRect(self) -> QRectF:  # noqa: N802 - 兼容旧命名
         return self._rect.adjusted(-4, -4, 4, 4)
 
     def center(self) -> QPointF:
@@ -117,69 +122,56 @@ class RegionCapsule(QGraphicsItem):
             self._activity = max(0, int(count))
         except (TypeError, ValueError):
             self._activity = 0
-        self.update()
 
     def set_node_count(self, count: object) -> None:
         self._node_count = None if count is None else max(0, int(count))
-        self.update()
 
     def pulse(self, amount: float = 1.0) -> None:
         self._flash = min(1.0, self._flash + max(0.0, float(amount)))
-        self.update()
 
     def decay_flash(self, factor: float) -> None:
         self._flash = max(0.0, self._flash * factor)
         if self._flash < 0.01:
             self._flash = 0.0
-        self.update()
 
-    # ------------------------------------------------------------ 绘制
-    def paint(self, painter: QPainter, option, widget=None) -> None:  # noqa: N802
-        painter.setRenderHint(QPainter.Antialiasing, True)
-        color = QColor(self.base_color)
-        # 闪烁时更亮：往白一点插值，静态时低饱和。
-        glow = color.lighter(115 + int(60 * self._flash))
-        fill = QColor(color)
-        fill.setAlphaF(0.16 + 0.5 * self._flash)
-        gradient = QLinearGradient(self._rect.topLeft(), self._rect.bottomLeft())
-        gradient.setColorAt(0.0, glow)
-        gradient.setColorAt(1.0, color.darker(120))
-        painter.setBrush(fill)
-        painter.setPen(QPen(gradient, 2.0 + 1.5 * self._flash))
-        painter.drawPath(self._path)
 
-        # 显示名（居中偏上）
-        painter.setPen(QPen(QColor("#101018")))
-        font = QFont(painter.font())
-        font.setPointSizeF(max(11.0, CAPSULE_H * 0.24))
-        font.setBold(True)
-        painter.setFont(font)
-        painter.drawText(self._rect, Qt.AlignHCenter | Qt.AlignVCenter, self.display_name)
+class Spark:
+    """一个事件光点（2D 逻辑坐标）：只带 ``region`` 与 ``nodes`` 编号，不存正文。"""
 
-        # 角标：活动数 + 存储脑区的节点数
-        badge_bits: list[str] = []
-        if self._activity:
-            badge_bits.append(f"{self._activity}")
-        if self._node_count is not None:
-            badge_bits.append(f"n={self._node_count}")
-        if badge_bits:
-            font.setBold(False)
-            font.setPointSizeF(max(9.0, CAPSULE_H * 0.17))
-            painter.setFont(font)
-            painter.setPen(QPen(QColor("#5a5a66")))
-            badge_rect = QRectF(self._rect.left(), self._rect.bottom() - 16,
-                                self._rect.width(), 14)
-            painter.drawText(badge_rect, Qt.AlignHCenter | Qt.AlignVCenter,
-                             " · ".join(badge_bits))
+    __slots__ = ("region", "nodes", "pos", "born", "color")
+
+    def __init__(self, region: str, pos: QPointF, nodes: list[str], color: QColor, born: float) -> None:
+        self.region = region
+        self.pos = pos
+        self.nodes = nodes
+        self.color = color
+        self.born = born
+
+    def data(self, index: int):  # 兼容旧 QGraphicsItem.data 语义
+        if index == 0:
+            return self.region
+        if index == 1:
+            return self.nodes
+        return None
+
+    def boundingRect(self) -> QRectF:  # noqa: N802 - 兼容旧调用
+        return QRectF(self.pos.x() - POINT_R, self.pos.y() - POINT_R, POINT_R * 2, POINT_R * 2)
 
 
 class BrainMapWidget(QGraphicsView):
-    """记忆脑图 widget（QGraphicsView）。
+    """记忆脑图画布（``QGraphicsView`` 子类，视口即时模式手绘）。
 
-    构造即建好 13 脑区 + 连线的静态示意；是否接实时事件由 :meth:`bind_bus` 决定
-    （受 ``is_active`` 门控）。``snapshot_provider`` 若给出，:meth:`refresh_counts`
-    会拉真实节点数刷新存储脑区角标。
+    构造即铺好 13 脑区 2D 锚（事件/几何用）+ 起一个 ~30fps 的 ``QTimer``；是否接
+    实时事件由 :meth:`bind_bus` 决定（受 ``is_active`` 门控）。:meth:`set_snapshot`
+    喂进 snapshot → 由 :func:`pet.brain.map_layout.build_layout` 生成 3D 节点/边模型
+    并逐帧投影渲染。``snapshot_provider`` 若给出，:meth:`refresh_counts` 拉真实
+    节点数刷新存储脑区角标——widget 本身**不构造任何存储**。
     """
+
+    #: 点击选中一个节点时携带其负载（总览/脑区 hub/功能卡 fn/kind/记忆 mem/实体 ent）。
+    nodeSelected = Signal(dict)
+    #: 选中节点所属脑区（联动图例高亮 / 详情区）。
+    regionSelected = Signal(str)
 
     def __init__(
         self,
@@ -196,62 +188,416 @@ class BrainMapWidget(QGraphicsView):
         self._snapshot_provider = snapshot_provider
         self._point_ttl_ms = max(0, int(point_ttl_ms))
         self._bus: BrainBus | None = None
-        self._scene = QGraphicsScene(self)
-        self.setScene(self._scene)
-        self._scene.setSceneRect(0, 0, CANVAS_W, CANVAS_H)
+        # 空场景仅为满足 QGraphicsView 前置，不参与渲染（渲染全在 paintEvent）。
+        self.setScene(QGraphicsScene(self))
         self.setRenderHint(QPainter.Antialiasing, True)
-        self.setBackgroundBrush(QColor("#101018"))
-        self.setDragMode(QGraphicsView.ScrollHandDrag)
-        self._region_items: dict[str, RegionCapsule] = {}
-        self._points: list[QGraphicsEllipseItem] = []
-        self._flow_items: list[QGraphicsPathItem] = []
-        self._build_scene()
+        self.setBackgroundBrush(QColor("#0a0a12"))
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setMouseTracking(True)
+        self.setFocusPolicy(Qt.StrongFocus)
 
-    # ------------------------------------------------------------ 场景搭建
-    def _build_scene(self) -> None:
-        self._scene.clear()
-        self._region_items = {}
-        self._points = []
-        self._flow_items = []
-        # 连线先画（在胶囊下层）。
-        for src, dst, _label in FLOWS:
-            s_item = REGION_LAYOUT.get(src)
-            d_item = REGION_LAYOUT.get(dst)
-            if s_item is None or d_item is None:
+        # 2D 逻辑锚（事件落位 + 几何查询）。
+        self._region_items: dict[str, RegionCapsule] = {
+            rid: RegionCapsule(rid, REGION_LAYOUT[rid]) for rid in REGION_IDS if rid in REGION_LAYOUT
+        }
+        self._points: list[Spark] = []
+
+        # 3D 模型 + 相机。
+        self._model: dict[str, Any] | None = None
+        self._snapshot: dict[str, Any] | None = None
+        self._yaw = 0.0
+        self._pitch = 0.35
+        self._zoom = 1.0
+        self._panX = 0.0
+        self._panY = 0.0
+        self._target_yaw = 0.0
+        self._auto_rotate = True
+        self._reduced_motion = False
+        self._selected_index: int | None = None
+        self._hover_index: int | None = None
+        self._selected_region: str | None = None
+        self._day = 0
+        self._recall_refs: set[str] = set()
+        self._recall_until = 0.0
+        self._sprite_cache: dict[str, QPixmap] = {}
+        self._proj: list[tuple[float, float, float]] = []  # 每帧缓存的屏幕坐标 (sx, sy, s)
+
+        self._timer = QTimer(self)
+        self._timer.setInterval(TICK_MS)
+        self._timer.timeout.connect(self._tick)
+        self._timer.start()
+
+    # ------------------------------------------------------------ 3D 模型装配
+    def set_snapshot(self, snapshot: dict[str, Any] | None) -> None:
+        """喂进 snapshot → 重建 3D 节点/边模型（空/坏只回退到静态示意，绝不抛）。"""
+        self._snapshot = snapshot or {}
+        if not isinstance(self._snapshot, dict):
+            self._snapshot = {}
+        try:
+            self._model = map_layout.build_layout(self._snapshot) if self._snapshot else None
+        except Exception:  # noqa: BLE001 - 布局失败退回无模型，仍可看事件
+            log.debug("[brain-map] 布局构建失败", exc_info=True)
+            self._model = None
+        self._apply_day_to_model()
+        if self._model:
+            hub = self._model["regions"]["hub"]
+            self._selected_index = hub.get("core") if "core" in hub else None
+        self.viewport().update()
+
+    def _apply_day_to_model(self) -> None:
+        """按 :mod:`pet.brain.time_model` 的未来态刷新 ltm 记忆节点 alpha。"""
+        if not self._model or not self._snapshot:
+            return
+        nodes = self._model["nodes"]
+        memories = self._snapshot.get("memories", [])
+        for m in memories:
+            idx = self._model["mem_ref_index"].get(str(m.get("ref", "")))
+            if idx is None:
                 continue
-            path = QPainterPath(QPointF(s_item[0], s_item[1]))
-            path.lineTo(QPointF(d_item[0], d_item[1]))
-            pen = QPen(QColor(120, 130, 160, 90))
-            pen.setWidthF(1.4)
-            item = self._scene.addPath(path, pen)
-            self._flow_items.append(item)
-        # 再放脑区胶囊。
-        for region_id in REGION_IDS:
-            center = REGION_LAYOUT.get(region_id)
-            if center is None:
+            st = time_model.future_state(m, self._day)
+            alpha = 0.42 if st["frozen"] else 1.0
+            nodes[idx]["alpha"] = alpha
+            nodes[idx]["target_alpha"] = alpha
+
+    # ------------------------------------------------------------ 相机 API
+    def focus_region(self, region_id: str) -> None:
+        """把镜头转向某脑区（选中其 hub），并高亮该区。"""
+        self._selected_region = region_id
+        if self._model:
+            hub = self._model["regions"]["hub"].get(region_id)
+            if hub is not None:
+                self._selected_index = hub
+        self.viewport().update()
+
+    def select_node(self, ref: str) -> None:
+        """按编号（``ltm:`` / ``ent:``）选中节点。"""
+        if not self._model:
+            return
+        idx = self._model["node_by_ref"].get(str(ref))
+        if idx is not None:
+            self._selected_index = idx
+            self.viewport().update()
+
+    def set_day(self, day: int) -> None:
+        """时间推演联动：把推演天数灌进来，重刷 ltm 节点淡入淡出。"""
+        self._day = max(0, int(day))
+        self._apply_day_to_model()
+        self.viewport().update()
+
+    def set_auto_rotate(self, enabled: bool) -> None:
+        self._auto_rotate = bool(enabled)
+
+    def reset_view(self) -> None:
+        self._yaw = 0.0
+        self._pitch = 0.35
+        self._zoom = 1.0
+        self._panX = 0.0
+        self._panY = 0.0
+        self.viewport().update()
+
+    def play_recall(self, stages: Any) -> None:
+        """驱动检索演示动画：高亮命中节点、画 core→命中→output 连线数秒。
+
+        可传 ``recall_model.score_query`` 的结果（读 ``hits``）或命中 ref 列表。"""
+        refs: set[str] = set()
+        if isinstance(stages, dict):
+            for hit in stages.get("hits", []) or []:
+                ref = hit.get("ref")
+                if ref:
+                    refs.add(str(ref))
+        elif isinstance(stages, (list, tuple)):
+            for item in stages:
+                if isinstance(item, dict) and item.get("ref"):
+                    refs.add(str(item["ref"]))
+                elif isinstance(item, str):
+                    refs.add(item)
+        self._recall_refs = refs
+        self._recall_until = time.monotonic() + 4.0
+        if refs and self._model:
+            for ref in refs:
+                idx = self._model["node_by_ref"].get(ref)
+                if idx is not None:
+                    self._model["nodes"][idx]["hl"] = 1.0
+        self.viewport().update()
+
+    # ------------------------------------------------------------ 逐帧动画
+    def _tick(self) -> None:
+        now = time.monotonic()
+        if self._auto_rotate and not self._reduced_motion and self._model:
+            self._target_yaw += 0.0025
+        # 相机平滑趋位
+        self._yaw += (self._target_yaw - self._yaw) * 0.08
+        # 闪烁回落
+        for capsule in self._region_items.values():
+            if capsule._flash:
+                capsule.decay_flash(FLASH_DECAY)
+        # 节点弹性趋位 + 高亮回落
+        if self._model:
+            for node in self._model["nodes"]:
+                for axis in "xyz":
+                    node[axis] += (node["t" + axis] - node[axis]) * SPRING
+                node["alpha"] += (node["target_alpha"] - node["alpha"]) * 0.08
+                if node.get("hl"):
+                    node["hl"] = max(0.0, node["hl"] - 0.02)
+        # 光点 TTL 淡出
+        if self._point_ttl_ms > 0 and self._points:
+            cutoff = now - self._point_ttl_ms / 1000.0
+            for point in list(self._points):
+                if point.born < cutoff:
+                    self._remove_point(point)
+        if self._recall_until and now > self._recall_until:
+            self._recall_refs = set()
+            self._recall_until = 0.0
+        self.viewport().update()
+
+    # ------------------------------------------------------------ 投影
+    def _project(self, x: float, y: float, z: float) -> tuple[float, float, float]:
+        """世界坐标 → 视口像素（yaw 绕 Y、pitch 绕 X、透视 ``s = F/(F+z)``）。"""
+        cyw, syw = math.cos(self._yaw), math.sin(self._yaw)
+        x1 = x * cyw + z * syw
+        z1 = -x * syw + z * cyw
+        cpt, spt = math.cos(self._pitch), math.sin(self._pitch)
+        y1 = y * cpt - z1 * spt
+        z2 = y * spt + z1 * cpt
+        denom = PROJ_F + z2
+        s = PROJ_F / denom if abs(denom) > 1.0 else PROJ_F / (1.0 if denom >= 0 else -1.0)
+        vw = max(1, self.viewport().width())
+        vh = max(1, self.viewport().height())
+        base = min(vw, vh) / 1200.0 * self._zoom
+        cx0 = vw / 2.0 + self._panX
+        cy0 = vh / 2.0 + self._panY
+        sx = cx0 + (x1 + OFFX) * s * base
+        sy = cy0 + (y1 + OFFY) * s * base
+        return sx, sy, s * base
+
+    # ------------------------------------------------------------ 绘制
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        painter = QPainter(self.viewport())
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        self._paint_background(painter)
+        if self._model:
+            self._paint_model(painter)
+        self._paint_event_layer(painter)
+        painter.end()
+
+    def _paint_background(self, painter: QPainter) -> None:
+        vw = self.viewport().width()
+        vh = self.viewport().height()
+        grad = QRadialGradient(vw * 0.5, vh * 0.45, max(vw, vh) * 0.75)
+        grad.setColorAt(0.0, QColor("#141a2e"))
+        grad.setColorAt(1.0, QColor("#08080f"))
+        painter.fillRect(0, 0, vw, vh, grad)
+
+    def _paint_model(self, painter: QPainter) -> None:
+        nodes = self._model["nodes"]
+        edges = self._model["edges"]
+        proj = [self._project(n["x"], n["y"], n["z"]) for n in nodes]
+        self._proj = proj
+        order = sorted(range(len(nodes)), key=lambda i: -nodes[i]["z"])
+
+        # 只读外壳（back）
+        self._paint_shell(painter, back=True)
+
+        painter.setCompositionMode(QPainter.CompositionMode_Plus)
+        for e in edges:
+            self._paint_edge(painter, e, proj)
+
+        for i in order:
+            node = nodes[i]
+            sx, sy, scale = proj[i]
+            self._paint_node(painter, node, sx, sy, scale)
+
+        painter.setCompositionMode(QPainter.CompositionMode_SourceOver)
+        self._paint_shell(painter, back=False)
+        self._paint_labels(painter, nodes, proj, order)
+
+    def _paint_edge(self, painter: QPainter, e: dict, proj: list) -> None:
+        a, b = e["a"], e["b"]
+        if a >= len(proj) or b >= len(proj):
+            return
+        ax, ay, _ = proj[a]
+        bx, by, _ = proj[b]
+        kind = e.get("kind", "intra")
+        alpha = EDGE_ALPHA.get(kind, 24)
+        color = QColor(e.get("color") or "#888888")
+        color.setAlpha(alpha)
+        pen = QPen(color)
+        if kind == "conflict":
+            pen.setStyle(Qt.DashLine)
+            pen.setWidthF(1.2)
+        elif kind in ("rel", "flowhub", "me"):
+            pen.setWidthF(1.0)
+        else:
+            pen.setWidthF(0.6)
+        if str(e.get("color", "")).startswith("#") and kind in ("me", "rel"):
+            color.setAlpha(min(255, alpha + 40))
+            pen.setColor(color)
+        painter.setPen(pen)
+        painter.drawLine(QPointF(ax, ay), QPointF(bx, by))
+
+    def _paint_node(self, painter: QPainter, node: dict, sx: float, sy: float, scale: float) -> None:
+        alpha = float(node.get("alpha", 1.0))
+        if alpha <= 0.02:
+            return
+        size = float(node.get("size", 2.0))
+        radius = max(1.0, size * scale * 2.4)
+        sprite = self._sprite(str(node.get("color", "#ffffff")))
+        painter.setPen(Qt.NoPen)
+        painter.setOpacity(alpha)
+        painter.drawPixmap(int(sx - radius), int(sy - radius), int(radius * 2), int(radius * 2), sprite)
+        hl = float(node.get("hl", 0.0))
+        if node.get("type") in ("hub", "fn", "kind", "ent") or hl > 0.0:
+            ring = QColor(node.get("color", "#ffffff"))
+            ring.setAlpha(int(180 * alpha) + int(60 * hl))
+            pen = QPen(ring, 1.0 + hl)
+            painter.setPen(pen)
+            painter.setBrush(Qt.NoBrush)
+            painter.drawEllipse(QPointF(sx, sy), radius * 0.6, radius * 0.6)
+            painter.setBrush(Qt.NoBrush)
+        if node.get("frozen"):
+            gray = QColor("#8c90ff")
+            gray.setAlpha(60)
+            painter.setPen(QPen(gray, 0.8))
+            painter.setBrush(Qt.NoBrush)
+            painter.drawEllipse(QPointF(sx, sy), radius * 0.5, radius * 0.5)
+        painter.setOpacity(1.0)
+
+    def _paint_labels(self, painter: QPainter, nodes: list, proj: list, order: list) -> None:
+        font = QFont(painter.font())
+        font.setPointSizeF(11.0)
+        font.setBold(True)
+        painter.setFont(font)
+        # 只画 hub 名（13 区）+ 选中/命中节点的 pill，避免文字爆炸。
+        for i in order:
+            node = nodes[i]
+            if node["type"] != "hub":
                 continue
-            capsule = RegionCapsule(region_id, center)
-            self._scene.addItem(capsule)
-            self._region_items[region_id] = capsule
+            sx, sy, _ = proj[i]
+            painter.setPen(QPen(QColor(230, 234, 255, 220)))
+            rect = QRectF(sx - 60, sy - node.get("size", 6.0) * 8 - 16, 120, 16)
+            painter.drawText(rect, Qt.AlignCenter, str(node.get("name", "")))
+        if self._selected_index is not None and self._selected_index < len(nodes):
+            self._paint_pill(painter, nodes[self._selected_index], proj[self._selected_index])
+        for ref in self._recall_refs:
+            idx = self._model["node_by_ref"].get(ref)
+            if idx is not None and idx < len(nodes):
+                self._paint_pill(painter, nodes[idx], proj[idx])
+
+    def _paint_pill(self, painter: QPainter, node: dict, coordinates: tuple) -> None:
+        sx, sy, _ = coordinates
+        text = str(node.get("name", ""))[:24]
+        font = QFont(painter.font())
+        font.setBold(False)
+        font.setPointSizeF(10.0)
+        painter.setFont(font)
+        w = max(40.0, len(text) * 8.0)
+        rect = QRectF(sx - w / 2, sy + 8, w, 18)
+        bg = QColor("#20202a")
+        bg.setAlpha(220)
+        painter.setPen(QPen(QColor(node.get("color", "#0a84ff")), 1.0))
+        painter.setBrush(bg)
+        painter.drawRoundedRect(rect, 7, 7)
+        painter.setPen(QPen(QColor("#e9ecff")))
+        painter.drawText(rect, Qt.AlignCenter, text)
+
+    def _paint_shell(self, painter: QPainter, *, back: bool) -> None:
+        # 用两条半透明环近似椭球外壳（front/back 各画一遍做景深）。
+        shell = self._model.get("shell", map_layout.SHELL)
+        cx, cy, cz = 0.0, float(shell.get("cy", 30)), 0.0
+        sx, sy, scale = self._project(cx, cy, cz)
+        rx = float(shell["rx"]) * scale
+        ry = float(shell["ry"]) * scale
+        color = QColor("#2a3a6a")
+        color.setAlpha(28 if back else 44)
+        painter.setPen(QPen(color, 1.2))
+        painter.setBrush(Qt.NoBrush)
+        painter.drawEllipse(QPointF(sx, sy), rx, ry)
+
+    def _sprite(self, color_hex: str) -> QPixmap:
+        """径向发光精灵缓存：中心亮、边缘透明，加色混合叠出光晕。"""
+        sprite = self._sprite_cache.get(color_hex)
+        if sprite is not None:
+            return sprite
+        size = 64
+        sprite = QPixmap(size, size)
+        sprite.fill(Qt.transparent)
+        painter = QPainter(sprite)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        base = QColor(color_hex)
+        grad = QRadialGradient(size / 2.0, size / 2.0, size / 2.0)
+        core = QColor(base)
+        core.setAlpha(255)
+        mid = QColor(base)
+        mid.setAlpha(150)
+        edge = QColor(base)
+        edge.setAlpha(0)
+        grad.setColorAt(0.0, core)
+        grad.setColorAt(0.35, mid)
+        grad.setColorAt(1.0, edge)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(grad)
+        painter.drawEllipse(0, 0, size, size)
+        painter.end()
+        self._sprite_cache[color_hex] = sprite
+        return sprite
+
+    # ------------------------------------------------------------ 2D 事件层（测试锚）
+    def _logical_to_viewport(self, lx: float, ly: float) -> QPointF:
+        vw = max(1, self.viewport().width())
+        vh = max(1, self.viewport().height())
+        k = min(vw / CANVAS_W, vh / CANVAS_H)
+        ox = (vw - CANVAS_W * k) / 2.0
+        oy = (vh - CANVAS_H * k) / 2.0
+        return QPointF(ox + lx * k, oy + ly * k)
+
+    def _paint_event_layer(self, painter: QPainter) -> None:
+        vw = max(1, self.viewport().width())
+        vh = max(1, self.viewport().height())
+        k = min(vw / CANVAS_W, vh / CANVAS_H)
+        # 光点（加色）
+        painter.setCompositionMode(QPainter.CompositionMode_Plus)
+        for point in self._points:
+            center = self._logical_to_viewport(point.pos.x(), point.pos.y())
+            radius = max(2.0, POINT_R * k)
+            painter.setPen(Qt.NoPen)
+            painter.drawPixmap(int(center.x() - radius), int(center.y() - radius),
+                               int(radius * 2), int(radius * 2), self._sprite(point.color.name()))
+        painter.setCompositionMode(QPainter.CompositionMode_SourceOver)
+        # 脑区命中环 + 角标
+        font = QFont(painter.font())
+        font.setPointSizeF(max(8.0, 9.0 * k))
+        for region_id, capsule in self._region_items.items():
+            if not (capsule._flash or capsule._activity or capsule._node_count):
+                continue
+            center = self._logical_to_viewport(capsule.center().x(), capsule.center().y())
+            ring = QColor(capsule.base_color)
+            ring.setAlpha(int(70 + 160 * capsule._flash))
+            painter.setPen(QPen(ring, 1.4))
+            painter.setBrush(Qt.NoBrush)
+            painter.drawEllipse(center, CAPSULE_W * 0.36 * k, CAPSULE_H * 0.7 * k)
+            bits: list[str] = []
+            if capsule._activity:
+                bits.append(str(capsule._activity))
+            if capsule._node_count is not None:
+                bits.append(f"n={capsule._node_count}")
+            if bits:
+                painter.setFont(font)
+                painter.setPen(QPen(QColor("#c8cce0")))
+                rect = QRectF(center.x() - 40 * k, center.y() + CAPSULE_H * 0.5 * k, 80 * k, 14)
+                painter.drawText(rect, Qt.AlignHCenter | Qt.AlignVCenter, " · ".join(bits))
 
     # ------------------------------------------------------------ 坐标查询
     def region_scene_rect(self, region_id: str) -> QRectF:
-        """脑区在场景坐标里的矩形（测试据此断言光点落位）。未知脑区返回空矩形。"""
         item = self._region_items.get(region_id)
-        if item is None:
-            return QRectF()
-        return item.rect()
+        return QRectF() if item is None else item.rect()
 
     def region_ids(self) -> tuple[str, ...]:
         return tuple(self._region_items)
 
     # ------------------------------------------------------------ 事件订阅
     def bind_bus(self, bus: BrainBus | None) -> None:
-        """接/断实时事件。门控关闭或传 None → 断开；断开时不 detach 计数之外的东西。
-
-        连接是 queued（跨线程信号纪律）：后台 ``emit`` 落在 GUI 线程执行本 widget
-        的 :meth:`handle_event`。
-        """
+        """接/断实时事件。门控关闭或传 None → 断开；连接是 queued（跨线程信号纪律）。"""
         if self._bus is bus:
             return
         if self._bus is not None:
@@ -307,56 +653,36 @@ class BrainMapWidget(QGraphicsView):
         if capsule is None:
             return
         center = capsule.center()
-        # 用事件 id 造一个确定性的散开偏移，光点不重叠且可复现。
         ident = payload.get("id")
         angle = (float(ident) if isinstance(ident, (int, float)) else 0.0) * 0.7
         radius = 10.0 + (abs(angle) % 14.0)
         pos = QPointF(center.x() + radius * math.cos(angle),
                       center.y() + radius * math.sin(angle) * 0.5)
         color = QColor(capsule.base_color).lighter(150)
-        item = self._scene.addEllipse(pos.x() - POINT_R, pos.y() - POINT_R,
-                                      POINT_R * 2, POINT_R * 2)
-        item.setPen(Qt.NoPen)
-        item.setBrush(color)
-        item.setData(0, region)
         nodes = payload.get("nodes")
-        item.setData(1, list(nodes) if isinstance(nodes, (list, tuple)) else [])
-        self._points.append(item)
-        # 超量先丢最旧，避免长跑把内存堆起来。
+        node_list = [str(x) for x in nodes] if isinstance(nodes, (list, tuple)) else []
+        self._points.append(Spark(region, pos, node_list, color, time.monotonic()))
         while len(self._points) > MAX_POINTS_PER_REGION * max(1, len(self._region_items)):
             self._remove_point(self._points[0])
-        if self._point_ttl_ms > 0:
-            QTimer.singleShot(self._point_ttl_ms, lambda pt=item: self._fade_point(pt))
 
-    def _fade_point(self, point: QGraphicsEllipseItem) -> None:
-        self._remove_point(point)
-
-    def _remove_point(self, point: QGraphicsEllipseItem) -> None:
+    def _remove_point(self, point: Spark) -> None:
         if point in self._points:
             self._points.remove(point)
-        try:
-            self._scene.removeItem(point)
-        except (RuntimeError, ValueError):
-            pass
 
     def _handle_drop(self, payload: dict) -> None:
-        """删除跟随：清掉带这些编号（或该会话整条 key + reload）的光点。"""
+        """删除跟随：清掉带这些编号（或 reload 整条）的光点。"""
         raw_nodes = payload.get("nodes")
         nodes = set(str(x) for x in raw_nodes) if isinstance(raw_nodes, (list, tuple)) else set()
         for point in list(self._points):
-            carried = point.data(1)
-            carried_set = set(carried) if isinstance(carried, list) else set()
-            if nodes and (nodes & carried_set):
+            carried = set(point.nodes)
+            if nodes and (nodes & carried):
                 self._remove_point(point)
             elif payload.get("reload"):
                 self._remove_point(point)
 
     # ------------------------------------------------------------ 刷新
     def refresh_counts(self) -> None:
-        """把真实节点数刷新到存储脑区角标（快照来自注入 provider；provider 缺省跳过）。
-
-        provider 抛异常只跳过这一帧，绝不影响可视化本身——与全脑图「旁路不抛」一致。
-        """
+        """把真实节点数刷新到存储脑区角标（快照来自注入 provider；provider 缺省跳过）。"""
         if self._snapshot_provider is None:
             return
         try:
@@ -381,13 +707,11 @@ class BrainMapWidget(QGraphicsView):
             capsule.set_activity(counts.get(region_id, 0))
 
     def active_point_count(self, region: str | None = None) -> int:
-        """当前画布上的光点数（给定脑区则只数该脑区）——测试据此断言落位。"""
         if region is None:
             return len(self._points)
         return sum(1 for p in self._points if p.data(0) == region)
 
     def point_inside_region(self, region: str) -> bool:
-        """最近一个该脑区的光点是否落在脑区胶囊矩形内（测试用几何断言）。"""
         rect = self.region_scene_rect(region)
         if rect.isNull():
             return False
@@ -396,7 +720,7 @@ class BrainMapWidget(QGraphicsView):
                 return rect.contains(point.boundingRect().center())
         return False
 
-    # ------------------------------------------------------------ 只读访问器（测试/诊断）
+    # ------------------------------------------------------------ 只读访问器
     def node_count_for(self, region: str) -> int | None:
         item = self._region_items.get(region)
         return None if item is None else item._node_count
@@ -409,13 +733,112 @@ class BrainMapWidget(QGraphicsView):
         item = self._region_items.get(region)
         return 0.0 if item is None else item._flash
 
+    def selected_region(self) -> str | None:
+        return self._selected_region
+
+    # ------------------------------------------------------------ 指针交互
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        pos = event.position()
+        if event.button() == Qt.LeftButton and not (event.modifiers() & Qt.ShiftModifier):
+            self._drag_mode = "rotate"
+            self._drag_last = pos
+            node = self._pick_at(pos)
+            if node is not None and event.button() == Qt.LeftButton:
+                self._select_index_at_click(node)
+            self._auto_rotate = False
+        elif event.button() == Qt.MiddleButton or (event.modifiers() & Qt.ShiftModifier):
+            self._drag_mode = "pan"
+            self._drag_last = pos
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        pos = event.position()
+        mode = getattr(self, "_drag_mode", None)
+        last = getattr(self, "_drag_last", None)
+        if mode and last is not None:
+            dx = pos.x() - last.x()
+            dy = pos.y() - last.y()
+            if mode == "rotate":
+                self._target_yaw += dx * 0.006
+                self._pitch = max(-1.2, min(1.2, self._pitch + dy * 0.006))
+                self._yaw = self._target_yaw
+            elif mode == "pan":
+                self._panX += dx
+                self._panY += dy
+            self._drag_last = pos
+            self.viewport().update()
+        else:
+            node = self._pick_at(pos)
+            self._hover_index = node
+            self._show_tooltip(node, pos)
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        self._drag_mode = None
+        super().mouseReleaseEvent(event)
+
+    def wheelEvent(self, event) -> None:  # noqa: N802
+        factor = 1.0015 ** (-event.angleDelta().y())
+        self._zoom = max(0.4, min(4.0, self._zoom * factor))
+        self.viewport().update()
+        event.accept()
+
+    def _select_index_at_click(self, index: int) -> None:
+        self._selected_index = index
+        if self._model and 0 <= index < len(self._model["nodes"]):
+            node = self._model["nodes"][index]
+            self._selected_region = node.get("region")
+            self.viewport().update()
+            payload = self._node_payload(index)
+            if payload is not None:
+                self.nodeSelected.emit(payload)
+                if payload.get("region"):
+                    self.regionSelected.emit(str(payload["region"]))
+
+    def _node_payload(self, index: int) -> dict[str, Any] | None:
+        """节点索引 → 详情面板负载（含类型 / ref / 关联的记忆或实体或功能卡）。"""
+        if not self._model or not (0 <= index < len(self._model["nodes"])):
+            return None
+        node = self._model["nodes"][index]
+        return {
+            "index": index, "type": node.get("type"), "region": node.get("region"),
+            "ref": node.get("ref"), "name": node.get("name"), "color": node.get("color"),
+            "memory": node.get("mem"), "ent": node.get("ent"), "fn": node.get("fn"),
+            "kind": node.get("kind"),
+        }
+
+    def _pick_at(self, pos) -> int | None:
+        """深度加权拾取：命中半径内取最近的节点（屏幕半径随景深缩放）。"""
+        if not self._model or not self._proj:
+            return None
+        nodes = self._model["nodes"]
+        best: int | None = None
+        best_d = float("inf")
+        for i, node in enumerate(nodes):
+            sx, sy, _ = self._proj[i]
+            radius = max(6.0, float(node.get("size", 2.0)) * 4.0)
+            d = (sx - pos.x()) ** 2 + (sy - pos.y()) ** 2
+            if d <= radius * radius and d < best_d:
+                best_d = d
+                best = i
+        return best
+
+    def _show_tooltip(self, index: int | None, pos) -> None:
+        if index is None or not self._model:
+            QToolTip.hideText()
+            return
+        node = self._model["nodes"][index]
+        name = str(node.get("name", ""))[:40]
+        QToolTip.showText(self.mapToGlobal(QPointF(pos)), f"{node.get('type','')} · {name}", self)
+
     # ------------------------------------------------------------ 生命周期
-    def showEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+    def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
         if self._bus is not None:
             self.refresh_counts()
 
-    def closeEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+    def closeEvent(self, event) -> None:  # noqa: N802
+        self._timer.stop()
         self.unbind_bus()
         super().closeEvent(event)
 

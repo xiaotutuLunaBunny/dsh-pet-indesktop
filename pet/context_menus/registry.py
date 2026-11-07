@@ -100,6 +100,7 @@ ACTION_LABELS = {
     "quiet_mode": "免打扰",
     "weather": "查看天气", "weather_cities": "天气城市",
     "network_info": "网络信息",
+    "brain_map": "打开脑图",
     "modern_settings": "桌宠设置", "quit": "退出",
 }
 
@@ -133,6 +134,9 @@ ACTION_ICONS = {
     "quiet_mode": "pause",
     "weather": "weather", "weather_cities": "weather",
     "network_info": "web",
+    # 脑图：借用既有「automation」节点图图标（两节点→一节点的连线图谱语义），
+    # 不新增素材（与项目不引新图标的口径一致）。
+    "brain_map": "automation",
     "modern_settings": "settings", "quit": "quit",
     "voice_chime_now": "chat", "voice_chime_toggle": "chat",
     "divination_draw": "todo",
@@ -217,6 +221,16 @@ def _build_settings(menu, pet):
 
 def _build_todo_panel(menu, pet):
     return add_action(menu, "待办提醒", "todo", pet.on_open_todo_panel, close_on_trigger=True)
+
+
+def add_open_brain_map(menu, pet):
+    """「打开脑图」：右键菜单→ ``AppShell.open_brain_map``（非模态记忆脑图窗）。
+
+    复用 ``add_action``、与待办/网络信息同口径的 ``close_on_trigger=True``（开窗前
+    先收菜单，避免菜单跟踪会话吞掉弹窗）。模块未激活时本建造器不会
+    被调到——``available_ids`` 已按 ``feature_for_action("brain_map")`` 过滤掉该节点。
+    """
+    return add_action(menu, "打开脑图", "automation", pet.on_open_brain_map, close_on_trigger=True)
 
 
 def _build_voice_chime_now(menu, pet):
@@ -438,6 +452,13 @@ class MenuActionRegistry:
                 _callback_available("on_network_info"),
                 enabled=_network_info_enabled,
                 disabled_reason=NETWORK_INFO_DISABLED_REASON,
+            ),
+            # 脑图：可用性只看宿主有没有回调（纯桌宠变体等缺 facade 代理时退场）；
+            # 模块激活过滤走 available_ids 的 feature 投影（memory_brain 未激活→
+            # brain_map 从可用集剔除），无需额外的运行时开关。
+            "brain_map": MenuActionSpec(
+                add_open_brain_map,
+                _callback_available("on_open_brain_map"),
             ),
             "quit": MenuActionSpec(add_quit),
         }

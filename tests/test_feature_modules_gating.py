@@ -2282,6 +2282,87 @@ def test_cross_screen_allowed_follows_module(tmp_path):
     assert _mk()._cross_screen_allowed is True
 
 
+# ---------------------------------------------------------------- 记忆脑图入口（brain_map）
+def test_brain_map_action_owned_by_memory_brain():
+    """「打开脑图」动作归 memory_brain 模块（菜单投影按 feature_for_action 反查门控）。"""
+    from pet.context_menus.registry import MENU_ACTIONS
+    from pet.features import FEATURES, feature_for_action
+
+    assert "brain_map" in FEATURES["memory_brain"].menu_action_ids
+    assert feature_for_action("brain_map") == "memory_brain"
+    assert "brain_map" in MENU_ACTIONS.ids
+
+
+def test_projection_hides_brain_map_when_inactive():
+    from pet.context_menus.registry import MENU_ACTIONS
+
+    _freeze_all_but("memory_brain")
+    assert "brain_map" not in MENU_ACTIONS.available_ids(_FakePet())
+    # memory_brain 硬依赖 chat（在基线内），与基线一起启用即进入可用集。
+    fa.freeze_snapshot_for_tests(list(MIGRATION_BASELINE) + ["memory_brain"])
+    assert "brain_map" in MENU_ACTIONS.available_ids(_FakePet())
+
+
+def test_open_brain_map_inactive_returns_before_any_lazy_build():
+    """门控挡在**任何 import / 懒建之前**：未激活时裸壳（无 config/win/instance/runtime）
+    调一次也不得 AttributeError——即不建窗口、不接 bus、不 import pet.brain。
+    """
+    import pet.app as app_mod
+
+    _freeze_all_but("memory_brain")
+    shell = object.__new__(app_mod.AppShell)
+    # 刻意不设置 config / win / instance / _brain_runtime：门若排在读属性或 import 之后就崩。
+    app_mod.AppShell.open_brain_map(shell)
+    assert getattr(shell, "brain_map_dialog", None) is None
+
+
+def test_open_brain_map_active_builds_singleton_and_reuses_bus(monkeypatch, tmp_path):
+    """激活时：懒建一次非模态窗（复用 bus），二次点击不重建（单例）。"""
+    from types import SimpleNamespace
+
+    import pet.app as app_mod
+    import pet.brain.bus as bus_mod
+    import pet.brain.map_window as mw
+    from PySide6.QtWidgets import QDialog
+
+    _qapp()
+    fa.freeze_snapshot_for_tests(list(MIGRATION_BASELINE) + ["memory_brain"])
+
+    built: list[dict] = []
+
+    class _FakeDialog(QDialog):
+        def __init__(self, parent, **kwargs):
+            super().__init__(parent)
+            built.append({"parent": parent, **kwargs})
+
+    sentinel_bus = object()
+    monkeypatch.setattr(mw, "BrainMapDialog", _FakeDialog)
+    monkeypatch.setattr(bus_mod, "get_bus", lambda _dir: sentinel_bus)
+    monkeypatch.setattr(app_mod.AppShell, "_identity_config",
+                        lambda _self: SimpleNamespace(get=lambda _k, d=None: "xiaoman"))
+
+    shell = object.__new__(app_mod.AppShell)
+    shell.config = SimpleNamespace(dir=tmp_path, instance_id="slot-0")
+    shell.win = None
+    shell.instance = None
+    shell._brain_runtime = None
+    shell.brain_map_dialog = None
+    shell._sync_brain_runtime = lambda: None  # 避开真构造后台 worker（门控本体不测这里）
+
+    app_mod.AppShell.open_brain_map(shell)
+    assert len(built) == 1
+    assert built[0]["bus"] is sentinel_bus
+    assert built[0]["config_dir"] == tmp_path
+    assert built[0]["character"] == "xiaoman"
+    assert shell.brain_map_dialog is not None
+    # 二次点击走单例，不重建。
+    app_mod.AppShell.open_brain_map(shell)
+    assert len(built) == 1
+
+    shell.brain_map_dialog.close()
+    _qapp().processEvents()
+
+
 # ---------------------------------------------------------------- 归属守卫（可维护性合同）
 def test_every_action_and_key_has_single_owner():
     """菜单动作与配置键的归属必须唯一——同一入口归两个模块是门控漂移的开始。"""

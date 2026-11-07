@@ -81,6 +81,14 @@ TICK_MS = 33  # ~30fps
 FLASH_DECAY = 0.86
 SPRING = 0.14  # 节点弹性趋位系数
 
+#: 检索演示的**飞行粒子**编排（平移源 ``spark()`` / ``drawNodes`` 的贝塞尔彗星）：
+#: 粒子沿 ``a→b`` 的二次贝塞尔弧飞行，尾部分段拖影，命中节点叠加放大辉光脉冲。
+SPARK_TAIL = 4           # 每颗粒子拖尾分段（源 drawNodes 的 s=0..3）
+SPARK_ARC_LIFT = 70.0    # 贝塞尔控制点在中点基础上抬升的 y（源 -70），让轨迹成弧
+RECALL_WINDOW_S = 5.6    # 检索动画编排总时长（秒），到点清排队列并停环境放电让位
+AMBIENT_MIN_GAP = 0.32   # 环境放电流光最小间隔（秒，源 lastAmbient 320ms）
+AMBIENT_CAP = 24         # 环境流光并发上限（源 particles.length < 24）
+
 
 def _capsule_rect(center: tuple[float, float]) -> QRectF:
     cx, cy = center
@@ -222,6 +230,12 @@ class BrainMapWidget(QGraphicsView):
         self._day = 0
         self._recall_refs: set[str] = set()
         self._recall_until = 0.0
+        # 检索演示的飞行粒子：_particles 为活跃彗星，_recall_queue 为待触发编排（绝对起点）。
+        self._particles: list[dict] = []
+        self._recall_queue: list[tuple] = []
+        self._recall_start = 0.0
+        self._last_ambient = 0.0
+        self._ambient_cursor = 0
         # 页签联动突出：集合内脑区正常亮、集合外淡出；None = 全亮（未做页签聚焦）。
         self._emphasis: set[str] | None = None
         self._sprite_cache: dict[str, QPixmap] = {}
@@ -243,6 +257,9 @@ class BrainMapWidget(QGraphicsView):
         except Exception:  # noqa: BLE001 - 布局失败退回无模型，仍可看事件
             log.debug("[brain-map] 布局构建失败", exc_info=True)
             self._model = None
+        # 模型重建：旧飞行粒子/编排队列里的节点索引已失效，一并清空。
+        self._particles = []
+        self._recall_queue = []
         self._apply_day_to_model()
         if self._model:
             hub = self._model["regions"]["hub"]
@@ -316,9 +333,12 @@ class BrainMapWidget(QGraphicsView):
         self.viewport().update()
 
     def play_recall(self, stages: Any) -> None:
-        """驱动检索演示动画：高亮命中节点、画 core→命中→output 连线数秒。
+        """驱动**检索演示动画**：沿贝塞尔弧飞行的 3D 粒子沿链路逐段点亮，命中节点叠辉光。
 
-        可传 ``recall_model.score_query`` 的结果（读 ``hits``）或命中 ref 列表。"""
+        对齐参考页 ``memory-brain-map.html`` 点「再检索一次」的观感：查询从
+        input→working→core 流光注入，core 再向每个命中记忆射金光、命中向 output 射橙光，
+        沿途节点依次辉光脉冲。可传 ``recall_model.score_query`` 的结果（读 ``hits``）
+        或命中 ref 列表。既有公开语义（``_recall_refs`` / 命中 ``hl``）保留。"""
         refs: set[str] = set()
         if isinstance(stages, dict):
             for hit in stages.get("hits", []) or []:
@@ -332,13 +352,68 @@ class BrainMapWidget(QGraphicsView):
                 elif isinstance(item, str):
                     refs.add(item)
         self._recall_refs = refs
-        self._recall_until = time.monotonic() + 4.0
-        if refs and self._model:
-            for ref in refs:
-                idx = self._model["node_by_ref"].get(ref)
-                if idx is not None:
-                    self._model["nodes"][idx]["hl"] = 1.0
+        self._recall_start = time.monotonic()
+        self._recall_until = self._recall_start + RECALL_WINDOW_S
+        self._recall_queue = []
+        if self._model:
+            self._build_recall_choreography(refs)
         self.viewport().update()
+
+    def _build_recall_choreography(self, refs: set[str]) -> None:
+        """把一次检索展开成带时间偏移的飞行粒子编排（排入 ``_recall_queue``）。
+
+        链路：input→working→core（查询注入）→ 每个命中记忆（金光，错峰）→ output（橙光）。
+        每个粒子附带 ``pulse_idx``：排入时目标节点先辉光一下，与彗星起飞同步。"""
+        nodes = self._model["nodes"]
+        hubs = self._model["regions"]["hub"]
+        by_ref = self._model["node_by_ref"]
+        core = hubs.get("core")
+        # 命中节点：先标记（保留旧语义），具体辉光时刻随彗星起飞再打（见 pulse_idx）。
+        hit_idx: list[int] = []
+        for ref in refs:
+            idx = by_ref.get(ref)
+            if idx is not None:
+                hit_idx.append(idx)
+        if core is None:
+            for idx in hit_idx:
+                nodes[idx]["hl"] = 1.0
+            return
+        t = 0.0
+        for src, dst in (("input", "working"), ("working", "core")):
+            a, b = hubs.get(src), hubs.get(dst)
+            if a is not None and b is not None:
+                color = str(nodes[a].get("color") or "#5cc8ff")
+                self._queue_spark(t, a, b, color, 0.8, 3.0, pulse_idx=b)
+                t += 0.5
+        # core→每个命中记忆（关键词/语义金光，错峰）；命中同时辉光。
+        for j, idx in enumerate(hit_idx[:40]):
+            self._queue_spark(t + j * 0.05, core, idx, "#ffe57a", 0.7, 2.2, pulse_idx=idx)
+        # 命中→output（表达注入，橙光）。
+        out = hubs.get("output")
+        if out is not None:
+            t2 = t + 0.9
+            for j, idx in enumerate(hit_idx[:12]):
+                self._queue_spark(t2 + j * 0.09, idx, out, "#ffa65c", 0.8, 2.6)
+
+    def _queue_spark(self, offset: float, a_idx, b_idx, color: str,
+                     dur: float = 0.8, size: float = 2.4, pulse_idx=None) -> None:
+        """把一颗粒子按相对检索起点的 ``offset`` 秒排入待触发队列（存绝对起点）。"""
+        self._recall_queue.append((self._recall_start + max(0.0, offset),
+                                   a_idx, b_idx, str(color), dur, size, pulse_idx))
+
+    def _spark(self, a_idx, b_idx, color: str, dur: float = 0.8,
+               size: float = 2.4, start: float | None = None) -> None:
+        """直排一颗活跃飞行粒子（绝对 ``start`` 缺省为当前时刻）；越界索引安全忽略。"""
+        if a_idx is None or b_idx is None or not self._model:
+            return
+        n = len(self._model["nodes"])
+        if not (0 <= a_idx < n and 0 <= b_idx < n):
+            return
+        self._particles.append({
+            "a": int(a_idx), "b": int(b_idx), "color": str(color),
+            "start": time.monotonic() if start is None else start,
+            "dur": max(0.05, float(dur)), "size": float(size),
+        })
 
     # ------------------------------------------------------------ 逐帧动画
     def _tick(self) -> None:
@@ -368,7 +443,54 @@ class BrainMapWidget(QGraphicsView):
         if self._recall_until and now > self._recall_until:
             self._recall_refs = set()
             self._recall_until = 0.0
+        # 检索编排：到点的排队粒子转活跃彗星（顺带脉冲目标节点）。
+        self._drain_recall_queue(now)
+        # 推进飞行粒子：寿命到即回收。
+        self._advance_particles(now)
+        # 无检索时沿数据流放一颗环境流光，让网络平时也有生气（reduced-motion 关闭）。
+        self._maybe_ambient(now)
         self.viewport().update()
+
+    def _drain_recall_queue(self, now: float) -> None:
+        """把 ``_recall_queue`` 中起点已到 ``now`` 的编排粒子转为活跃飞行，并触发目标辉光。"""
+        if not self._recall_queue:
+            return
+        due = [c for c in self._recall_queue if c[0] <= now]
+        if not due:
+            return
+        self._recall_queue = [c for c in self._recall_queue if c[0] > now]
+        for start, a, b, color, dur, size, pulse_idx in due:
+            self._spark(a, b, color, dur, size, start=start)
+            if pulse_idx is not None and self._model and 0 <= pulse_idx < len(self._model["nodes"]):
+                node = self._model["nodes"][pulse_idx]
+                node["hl"] = 1.0
+                node["hc"] = color
+
+    def _advance_particles(self, now: float) -> None:
+        """丢弃飞完（u>1）的粒子，保留尚在途中的。"""
+        if not self._particles:
+            return
+        self._particles = [p for p in self._particles if (now - p["start"]) / p["dur"] <= 1.0]
+
+    def _maybe_ambient(self, now: float) -> None:
+        """检索未进行、非 reduced-motion 时，沿一条数据流脑区 hub 间放一颗缓慢流光。"""
+        if not self._model or self._reduced_motion:
+            return
+        if self._recall_queue or now < self._recall_until:
+            return
+        if len(self._particles) >= AMBIENT_CAP or now - self._last_ambient < AMBIENT_MIN_GAP:
+            return
+        flows = self._model.get("flows") or []
+        if not flows:
+            return
+        self._last_ambient = now
+        self._ambient_cursor += 1
+        src, dst = flows[self._ambient_cursor % len(flows)][0], flows[self._ambient_cursor % len(flows)][1]
+        hubs = self._model["regions"]["hub"]
+        a, b = hubs.get(src), hubs.get(dst)
+        if a is not None and b is not None:
+            color = str(self._model["nodes"][a].get("color") or "#8be36f")
+            self._spark(a, b, color, 1.5, 1.6)
 
     # ------------------------------------------------------------ 投影
     def _project(self, x: float, y: float, z: float) -> tuple[float, float, float]:
@@ -427,6 +549,9 @@ class BrainMapWidget(QGraphicsView):
             sx, sy, scale = proj[i]
             self._paint_node(painter, node, sx, sy, scale)
 
+        # 飞行粒子（检索/环境流光）：仍在加色混合下叠亮尾迹，与节点辉光同调。
+        self._paint_particles(painter)
+
         painter.setCompositionMode(QPainter.CompositionMode_SourceOver)
         self._paint_shell(painter, back=False)
         self._paint_labels(painter, nodes, proj, order)
@@ -474,12 +599,59 @@ class BrainMapWidget(QGraphicsView):
             painter.setBrush(Qt.NoBrush)
             painter.drawEllipse(QPointF(sx, sy), radius * 0.6, radius * 0.6)
             painter.setBrush(Qt.NoBrush)
+        if hl > 0.02:
+            # 命中辉光脉冲：放大发光精灵叠加（平移源 n.hl>0.02 的大 sprite）；强命中再叠振荡环。
+            glow = QColor(node.get("hc", node.get("color", "#ffe57a")))
+            gr = radius * (2.5 + 3.5 * hl)
+            painter.setPen(Qt.NoPen)
+            painter.setOpacity(min(1.0, hl) * alpha * 0.95)
+            painter.drawPixmap(int(sx - gr), int(sy - gr), int(gr * 2), int(gr * 2), self._sprite(glow.name()))
+            if hl > 0.6:
+                osc = math.sin(time.monotonic() * 6.0) * 1.5 if not self._reduced_motion else 0.0
+                ring = QColor(glow)
+                ring.setAlpha(int(220 * alpha))
+                painter.setPen(QPen(ring, 1.3))
+                painter.setBrush(Qt.NoBrush)
+                painter.drawEllipse(QPointF(sx, sy), radius * 2.0 + 3.0 + osc, radius * 2.0 + 3.0 + osc)
         if node.get("frozen"):
             gray = QColor("#8c90ff")
             gray.setAlpha(60)
             painter.setPen(QPen(gray, 0.8))
             painter.setBrush(Qt.NoBrush)
             painter.drawEllipse(QPointF(sx, sy), radius * 0.5, radius * 0.5)
+        painter.setOpacity(1.0)
+
+    def _paint_particles(self, painter: QPainter) -> None:
+        """沿二次贝塞尔弧绘制飞行彗星（平移源 drawNodes 尾部分段）：4 段拖影渐隐。
+
+        控制点取两节点中点并上抬 ``SPARK_ARC_LIFT``，使轨迹成弧；尾段 ``s`` 沿时间往
+        后取 ``v = u - s*0.045``，越靠尾越细越淡，叠在已有加色混合上发出流光尾迹。"""
+        if not self._particles:
+            return
+        nodes = self._model["nodes"]
+        now = time.monotonic()
+        painter.setPen(Qt.NoPen)
+        for p in self._particles:
+            u = (now - p["start"]) / p["dur"]
+            if u < 0.0 or u > 1.0:
+                continue
+            a, b = nodes[p["a"]], nodes[p["b"]]
+            ax, ay, az = a["x"], a["y"], a["z"]
+            bx, by, bz = b["x"], b["y"], b["z"]
+            mx, my, mz = (ax + bx) / 2.0, (ay + by) / 2.0 - SPARK_ARC_LIFT, (az + bz) / 2.0
+            sprite = self._sprite(p["color"])
+            for s in range(SPARK_TAIL):
+                v = u - s * 0.045
+                if v < 0.0:
+                    break
+                w = 1.0 - v
+                px = w * w * ax + 2 * w * v * mx + v * v * bx
+                py = w * w * ay + 2 * w * v * my + v * v * by
+                pz = w * w * az + 2 * w * v * mz + v * v * bz
+                sx, sy, scale = self._project(px, py, pz)
+                r = max(1.0, p["size"] * scale * 3.2 * (1.0 - s * 0.2))
+                painter.setOpacity(max(0.0, 1.0 - s * 0.24) * 0.95)
+                painter.drawPixmap(int(sx - r), int(sy - r), int(r * 2), int(r * 2), sprite)
         painter.setOpacity(1.0)
 
     def _paint_labels(self, painter: QPainter, nodes: list, proj: list, order: list) -> None:

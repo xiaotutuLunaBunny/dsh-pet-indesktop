@@ -181,6 +181,84 @@ def test_select_node_and_play_recall(widget):
     _pump()
 
 
+def test_play_recall_builds_particle_choreography(widget):
+    """检索演示：不再是静态高亮，而是排出一条沿链路飞行的粒子编排队列（对齐参考页效果）。"""
+    from pet.brain import map_examples, map_snapshot, recall_model
+
+    snap = map_examples.build_example_snapshot()
+    map_snapshot.enrich_with_decay(snap, now_ms=1_760_000_000_000.0)
+    widget.set_snapshot(snap)
+    result = recall_model.score_query(snap, "小满 火锅 辣")
+    widget.play_recall(result)
+
+    # 编排队列非空，且每项是 (绝对起点, a, b, color, dur, size, pulse_idx) 七元组。
+    assert widget._recall_queue
+    for item in widget._recall_queue:
+        assert len(item) == 7
+        assert widget._recall_start <= item[0]  # 起点不早于检索起点
+    # 链路含 core→命中 的金光（#ffe57a）与命中→output 的橙光（#ffa65c）。
+    colors = {item[3] for item in widget._recall_queue}
+    assert "#ffe57a" in colors
+
+
+def test_recall_queue_drains_into_particles_and_pulses_hits(widget):
+    """到点的编排粒子被排入活跃飞行，同时命中节点辉光脉冲（hl=1.0），无需依赖逐帧时间。"""
+    from pet.brain import map_examples, map_snapshot, recall_model
+
+    snap = map_examples.build_example_snapshot()
+    map_snapshot.enrich_with_decay(snap, now_ms=1_760_000_000_000.0)
+    widget.set_snapshot(snap)
+    result = recall_model.score_query(snap, "小满 火锅 辣")
+    widget.play_recall(result)
+    assert not widget._particles  # 排队中，尚未起飞
+
+    # 把时间拨到编排全部到点（仍远早于寿命结束），手动排水。
+    widget._drain_recall_queue(widget._recall_start + 4.0)
+    assert widget._particles
+    assert not widget._recall_queue  # 已全部转活跃
+    # 命中记忆节点在彗星起飞时被点亮（hl=1.0）。
+    hit_refs = {h["ref"] for h in result["hits"] if h.get("ref")}
+    hit_idx = [widget._model["node_by_ref"][r] for r in hit_refs if r in widget._model["node_by_ref"]]
+    assert any(widget._model["nodes"][i]["hl"] >= 1.0 for i in hit_idx)
+
+
+def test_advance_particles_rejects_expired(widget):
+    """飞完（u>1）的粒子被回收，途中的保留——纯时间算术，不启事件循环。"""
+    from pet.brain import map_examples
+
+    widget.set_snapshot(map_examples.build_example_snapshot())
+    nodes = widget._model["nodes"]
+    a, b = nodes[0]["i"], nodes[1]["i"]
+    now = 1000.0
+    widget._particles = []
+    widget._spark(a, b, "#ffe57a", dur=0.8, start=now - 1.0)   # 已过期
+    widget._spark(a, b, "#5cc8ff", dur=0.8, start=now - 0.2)   # 途中
+    widget._advance_particles(now)
+    assert len(widget._particles) == 1
+    assert widget._particles[0]["color"] == "#5cc8ff"
+
+
+def test_paint_particles_does_not_crash(widget):
+    """向一个真 QImage 画家直接跑粒子尾迹绘制：有活跃粒子时不抛（越界/零宽都被安全吞掉）。"""
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QImage, QPainter
+
+    from pet.brain import map_examples
+
+    widget.set_snapshot(map_examples.build_example_snapshot())
+    nodes = widget._model["nodes"]
+    widget._spark(nodes[0]["i"], nodes[5]["i"], "#ffe57a", dur=0.8)
+    assert widget._particles
+    img = QImage(240, 200, QImage.Format_ARGB32)
+    img.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(img)
+    try:
+        widget._paint_particles(painter)
+    finally:
+        painter.end()
+    assert not img.isNull()
+
+
 def test_bind_bus_gated_off_connects_nothing(tmp_path):
     bus_mod.reset_bus_for_tests()
     _app()

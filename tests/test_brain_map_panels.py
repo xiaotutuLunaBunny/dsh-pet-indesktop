@@ -91,3 +91,20 @@ def test_dialog_offscreen_wiring(tmp_path):
         _pump()
     finally:
         dlg.canvas.unbind_bus()
+
+
+def test_dialog_close_button_closes_window(tmp_path):
+    """工具栏「关闭」按钮：可见且有文案，点击后收起窗口并触发 finished（收口单例的路径）。"""
+    _app()
+    dlg = BrainMapDialog(config_dir=tmp_path, character="xiaoman", is_active=lambda fid: True)
+    dlg.show()
+    _pump()
+    assert dlg.isVisible()
+    assert dlg.close_btn.text() == "关闭"
+    assert dlg.close_btn.toolTip() == "关闭脑图窗口"
+    finished: list[int] = []
+    dlg.finished.connect(lambda result: finished.append(int(result)))
+    dlg.close_btn.click()
+    _pump()
+    assert not dlg.isVisible()
+    assert finished, "点击关闭应触发 QDialog.finished（与 X / Esc 同一条收口）"

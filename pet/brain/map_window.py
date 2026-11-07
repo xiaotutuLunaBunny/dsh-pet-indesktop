@@ -72,6 +72,8 @@ def _stylesheet(widget: QWidget) -> str:
     QPushButton:hover {{ background: {hover}; }}
     QPushButton:focus {{ border: 1px solid {accent}; }}
     QPushButton[accent="true"] {{ background: {accent}; color: #ffffff; border: 1px solid {accent}; }}
+    QPushButton#closeButton {{ color: {hint}; }}
+    QPushButton#closeButton:hover {{ color: {text}; background: {hover}; }}
     QPushButton#legendRow {{
         background: transparent; border: 1px solid transparent; border-radius: 7px;
         text-align: left; padding: 4px 8px;
@@ -170,6 +172,16 @@ class BrainMapDialog(QDialog):
         self.reload_btn.clicked.connect(self.reload)
         for button in (self.rotate_btn, self.reset_btn, self.reload_btn):
             bar.addWidget(button)
+        # 关闭按钮与左侧三个视图操作留一道间隔，语义上分开：前面调画面，这里收窗。
+        # 接 self.close() → closeEvent 解绑 bus、finished/destroyed 让 AppShell 释放单例
+        # （窗口设了 WA_DeleteOnClose），与点标题栏 X / Esc 走同一条收口路径。
+        bar.addSpacing(8)
+        self.close_btn = QPushButton("关闭")
+        self.close_btn.setObjectName("closeButton")
+        self.close_btn.setToolTip("关闭脑图窗口")
+        self.close_btn.setAccessibleName("关闭脑图窗口")
+        self.close_btn.clicked.connect(self.close)
+        bar.addWidget(self.close_btn)
         root.addLayout(bar)
 
         self.splitter = QSplitter(Qt.Horizontal, self)

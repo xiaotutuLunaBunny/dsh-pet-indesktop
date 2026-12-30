@@ -3,7 +3,7 @@
 #  dsh-pet 开发用启停脚本（Linux / X11）
 #
 #    ./petctl.sh install        创建 pyenv 虚拟环境并安装依赖
-#    ./petctl.sh start          后台启动桌宠
+#    ./petctl.sh start          后台启动桌宠（默认 5.0 PetCore：python -m petcore）
 #    ./petctl.sh stop           停止桌宠（含设置页 / OCR 子进程）
 #    ./petctl.sh restart        重启
 #    ./petctl.sh status         查看运行状态
@@ -12,12 +12,15 @@
 #                               （修复“输入框打不进中文”，见 docs/UBUNTU-I3 手册 §2.6）
 #
 #  可用环境变量覆盖默认值：
+#    PET_RUNTIME      运行时：petcore（默认，5.0 新架构）或 pet（4.5 旧架构）
 #    PET_PY_VERSION   pyenv 里的版本号（默认 3.12.12，需已 pyenv install）
 #    PET_VENV         虚拟环境目录（默认 <仓库>/.venv）
-#    PET_LOG          日志文件（默认 <仓库>/.run/pet.log）
+#    PET_LOG          日志文件（默认 <仓库>/.run/<运行时>.log）
 #    PET_STOP_TIMEOUT 优雅退出等待秒数（默认 10）
 #
-#  额外参数会原样传给 `python -m pet`，例如：./petctl.sh start --slot 1
+#  额外参数会原样传给 `python -m petcore`（或 PET_RUNTIME=pet 时的 `python -m pet`）：
+#    ./petctl.sh start --root .scratch/dev-data --character shenshen   # 5.0 开发数据目录
+#    PET_RUNTIME=pet ./petctl.sh start --slot 1                        # 4.5 旧运行时
 # ============================================================
 set -uo pipefail
 
@@ -25,12 +28,20 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 VENV="${PET_VENV:-$ROOT/.venv}"
 PY="$VENV/bin/python"
 RUN_DIR="$ROOT/.run"
-PID_FILE="$RUN_DIR/pet.pid"
-LOG_FILE="${PET_LOG:-$RUN_DIR/pet.log}"
 PY_VERSION="${PET_PY_VERSION:-3.12.12}"
 STOP_TIMEOUT="${PET_STOP_TIMEOUT:-10}"
-# 进程匹配串：同一 venv 的 python 跑 -m pet（含 --settings / --ocr-worker 子进程）
-NEEDLE="$VENV/bin/python -m pet"
+
+# 运行时选择：默认 5.0 PetCore（新架构）；PET_RUNTIME=pet 回退到 4.5 旧架构。
+RUNTIME="${PET_RUNTIME:-petcore}"
+case "$RUNTIME" in
+    petcore) MODULE="petcore" ;;
+    pet) MODULE="pet" ;;
+    *) printf '错误：PET_RUNTIME 只能是 petcore 或 pet（当前：%s）\n' "$RUNTIME" >&2; exit 2 ;;
+esac
+PID_FILE="$RUN_DIR/$RUNTIME.pid"
+LOG_FILE="${PET_LOG:-$RUN_DIR/$RUNTIME.log}"
+# 进程匹配串：同一 venv 的 python 跑 -m <运行时>（含设置页 / OCR 子进程）
+NEEDLE="$VENV/bin/python -m $MODULE"
 
 die() { printf '错误：%s\n' "$*" >&2; exit 1; }
 
@@ -118,9 +129,9 @@ cmd_start() {
     printf '\n===== %s 启动 =====\n' "$(date '+%F %T')" >>"$LOG_FILE"
     cd "$ROOT" || die "无法进入 $ROOT"
     if command -v setsid >/dev/null 2>&1; then
-        setsid nohup "$PY" -m pet "$@" >>"$LOG_FILE" 2>&1 </dev/null &
+        setsid nohup "$PY" -m "$MODULE" "$@" >>"$LOG_FILE" 2>&1 </dev/null &
     else
-        nohup "$PY" -m pet "$@" >>"$LOG_FILE" 2>&1 </dev/null &
+        nohup "$PY" -m "$MODULE" "$@" >>"$LOG_FILE" 2>&1 </dev/null &
     fi
     pid=$!
     printf '%s\n' "$pid" >"$PID_FILE"

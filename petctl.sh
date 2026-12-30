@@ -65,14 +65,45 @@ source_head() {
     git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || printf 'unknown'
 }
 
+# 便于人眼观察的版本串，如 5.0.0-14-gdf40b8b（有未提交改动时带 -dirty）。
+source_describe() {
+    git -C "$ROOT" describe --tags --always --dirty 2>/dev/null || printf 'unknown'
+}
+
+source_branch() {
+    git -C "$ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null || printf 'unknown'
+}
+
+# 当前运行时模块自身的版本号（petcore: 0.5.0 / pet: 4.5.0）。
+module_version() {
+    local file ver
+    case "$MODULE" in
+        petcore) file="$ROOT/petcore/__init__.py" ;;
+        pet) file="$ROOT/pet/__init__.py" ;;
+    esac
+    ver="$(grep -m1 '^__version__' "$file" 2>/dev/null | tr -d " '\"" | cut -d= -f2)"
+    printf '%s' "${ver:-unknown}"
+}
+
+# 单行版本摘要：启动/状态输出都用它，方便肉眼确认跑的是不是最新代码。
+version_summary() {
+    printf '%s（%s %s · 分支 %s）' "$(source_describe)" "$MODULE" "$(module_version)" "$(source_branch)"
+}
+
 # 记录本次启动对应的代码版本，供下次 start 判断运行中的进程是否已落后于当前工作树。
 write_meta() {
-    printf 'pid=%s\nhead=%s\nstarted=%s\n' "$1" "$(source_head)" "$(date +%s)" >"$META_FILE" 2>/dev/null || true
+    printf 'pid=%s\nhead=%s\nversion=%s\nstarted=%s\n' \
+        "$1" "$(source_head)" "$(source_describe)" "$(date +%s)" >"$META_FILE" 2>/dev/null || true
 }
 
 read_meta_head() {
     [ -f "$META_FILE" ] || return 0
     sed -n 's/^head=//p' "$META_FILE" | head -n1
+}
+
+read_meta_version() {
+    [ -f "$META_FILE" ] || return 0
+    sed -n 's/^version=//p' "$META_FILE" | head -n1
 }
 
 # PetCore 的单实例锁（<root>/petcore.lock）在进程被 SIGTERM 结束时不会自动清理，
@@ -147,10 +178,12 @@ cmd_start() {
         cur_head="$(source_head)"
         run_head="$(read_meta_head)"
         if [ -n "$run_head" ] && [ "$run_head" != "$cur_head" ] && [ "$cur_head" != "unknown" ]; then
-            printf '检测到代码已更新（%s -> %s），自动重启以加载最新代码…\n' "$run_head" "$cur_head"
+            printf '检测到代码已更新（%s -> %s），自动重启以加载最新代码…\n' \
+                "$(read_meta_version)" "$(source_describe)"
             cmd_stop
         else
-            printf '已在运行：pid=%s（代码版本 %s）\n' "$pid" "${run_head:-unknown}"
+            printf '已在运行：pid=%s（当前代码 ${run_head:-unknown}）\n' "$pid"
+            printf '当前最新版本：%s\n' "$(version_summary)"
             return 0
         fi
     fi
@@ -165,7 +198,7 @@ cmd_start() {
     [ "$MODULE" = "petcore" ] && cleanup_stale_petcore_locks
 
     mkdir -p "$RUN_DIR" || die "无法创建 $RUN_DIR"
-    printf '\n===== %s 启动 =====\n' "$(date '+%F %T')" >>"$LOG_FILE"
+    printf '\n===== %s 启动 · %s =====\n' "$(date '+%F %T')" "$(version_summary)" >>"$LOG_FILE"
     cd "$ROOT" || die "无法进入 $ROOT"
     if command -v setsid >/dev/null 2>&1; then
         setsid nohup "$PY" -m "$MODULE" "$@" >>"$LOG_FILE" 2>&1 </dev/null &
@@ -178,7 +211,7 @@ cmd_start() {
     sleep 2
     if pid_alive "$pid"; then
         write_meta "$pid"
-        printf '已启动：pid=%s（代码版本 %s）\n日志：%s\n' "$pid" "$(source_head)" "$LOG_FILE"
+        printf '已启动：pid=%s\n当前版本：%s\n日志：%s\n' "$pid" "$(version_summary)" "$LOG_FILE"
         return 0
     fi
     rm -f "$PID_FILE" "$META_FILE"
@@ -250,7 +283,8 @@ cmd_status() {
     local pid stray
     pid="$(read_pid)"
     if pid_alive "$pid"; then
-        printf '运行中：pid=%s（代码版本 %s，当前 HEAD %s）\n' "$pid" "$(read_meta_head)" "$(source_head)"
+        printf '运行中：pid=%s（启动时版本 %s，HEAD %s）\n' "$pid" "$(read_meta_version)" "$(read_meta_head)"
+        printf '当前工作树版本：%s\n' "$(version_summary)"
         ps -o pid=,etime=,rss=,args= -p "$pid" | sed 's/^/  /'
         stray="$(find_stray_pids | grep -vx "$pid" | tr '\n' ' ')"
         [ -n "${stray// /}" ] && printf '  其它相关进程：%s\n' "$stray"

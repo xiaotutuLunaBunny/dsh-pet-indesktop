@@ -39,6 +39,7 @@ case "$RUNTIME" in
     *) printf '错误：PET_RUNTIME 只能是 petcore 或 pet（当前：%s）\n' "$RUNTIME" >&2; exit 2 ;;
 esac
 PID_FILE="$RUN_DIR/$RUNTIME.pid"
+META_FILE="$RUN_DIR/$RUNTIME.meta"
 LOG_FILE="${PET_LOG:-$RUN_DIR/$RUNTIME.log}"
 # 进程匹配串：同一 venv 的 python 跑 -m <运行时>（含设置页 / OCR 子进程）
 NEEDLE="$VENV/bin/python -m $MODULE"
@@ -58,6 +59,36 @@ pid_alive() { [ -n "${1:-}" ] && kill -0 "$1" 2>/dev/null; }
 read_pid() {
     [ -f "$PID_FILE" ] || return 0
     tr -dc '0-9' <"$PID_FILE"
+}
+
+source_head() {
+    git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || printf 'unknown'
+}
+
+# 记录本次启动对应的代码版本，供下次 start 判断运行中的进程是否已落后于当前工作树。
+write_meta() {
+    printf 'pid=%s\nhead=%s\nstarted=%s\n' "$1" "$(source_head)" "$(date +%s)" >"$META_FILE" 2>/dev/null || true
+}
+
+read_meta_head() {
+    [ -f "$META_FILE" ] || return 0
+    sed -n 's/^head=//p' "$META_FILE" | head -n1
+}
+
+# PetCore 的单实例锁（<root>/petcore.lock）在进程被 SIGTERM 结束时不会自动清理，
+# 且上游 QLockFile 设了 setStaleLockTime(0)，死 pid 残锁会挡住下一次启动。
+# 这里只清理「首行 pid 已不存在」的残锁，绝不动活实例的锁。
+cleanup_stale_petcore_locks() {
+    local f holder
+    for f in "$HOME/.config/dsh-pet-core/petcore.lock" \
+             "$HOME"/.config/dsh-pet-core-*/petcore.lock \
+             "$ROOT"/.scratch/*/petcore.lock; do
+        [ -f "$f" ] || continue
+        holder="$(head -n1 "$f" 2>/dev/null | tr -dc '0-9')"
+        if [ -z "$holder" ] || ! kill -0 "$holder" 2>/dev/null; then
+            rm -f "$f" 2>/dev/null || true
+        fi
+    done
 }
 
 # 脚本外启动的同类进程（例如旧的终端里手动跑的 python -m pet）。
@@ -110,11 +141,18 @@ install_deps() {
 # ---------- 生命周期 ----------
 
 cmd_start() {
-    local pid stray
+    local pid stray cur_head run_head
     pid="$(read_pid)"
     if pid_alive "$pid"; then
-        printf '已在运行：pid=%s\n' "$pid"
-        return 0
+        cur_head="$(source_head)"
+        run_head="$(read_meta_head)"
+        if [ -n "$run_head" ] && [ "$run_head" != "$cur_head" ] && [ "$cur_head" != "unknown" ]; then
+            printf '检测到代码已更新（%s -> %s），自动重启以加载最新代码…\n' "$run_head" "$cur_head"
+            cmd_stop
+        else
+            printf '已在运行：pid=%s（代码版本 %s）\n' "$pid" "${run_head:-unknown}"
+            return 0
+        fi
     fi
     stray="$(find_stray_pids | head -n1)"
     if [ -n "$stray" ]; then
@@ -124,6 +162,7 @@ cmd_start() {
 
     ensure_venv
     deps_ready || die "依赖未安装，先执行：./petctl.sh install"
+    [ "$MODULE" = "petcore" ] && cleanup_stale_petcore_locks
 
     mkdir -p "$RUN_DIR" || die "无法创建 $RUN_DIR"
     printf '\n===== %s 启动 =====\n' "$(date '+%F %T')" >>"$LOG_FILE"
@@ -138,10 +177,11 @@ cmd_start() {
 
     sleep 2
     if pid_alive "$pid"; then
-        printf '已启动：pid=%s\n日志：%s\n' "$pid" "$LOG_FILE"
+        write_meta "$pid"
+        printf '已启动：pid=%s（代码版本 %s）\n日志：%s\n' "$pid" "$(source_head)" "$LOG_FILE"
         return 0
     fi
-    rm -f "$PID_FILE"
+    rm -f "$PID_FILE" "$META_FILE"
     printf '启动失败，日志末尾：\n' >&2
     tail -n 25 "$LOG_FILE" >&2
     return 1
@@ -164,12 +204,12 @@ cmd_stop() {
     local pid p listed=() targets=()
     pid="$(read_pid)"
     pid_alive "$pid" && targets+=("$pid")
-    while read -r p; do
+    for p in $(find_stray_pids); do
         [ -n "$p" ] && targets+=("$p")
-    done < <(find_stray_pids)
+    done
 
     if [ ${#targets[@]} -eq 0 ]; then
-        rm -f "$PID_FILE"
+        rm -f "$PID_FILE" "$META_FILE"
         printf '未在运行\n'
         return 0
     fi
@@ -199,7 +239,10 @@ cmd_stop() {
     done
     sleep 0.3
 
-    rm -f "$PID_FILE"
+    if [ "$MODULE" = "petcore" ]; then
+        cleanup_stale_petcore_locks
+    fi
+    rm -f "$PID_FILE" "$META_FILE"
     printf '已停止\n'
 }
 
@@ -207,14 +250,14 @@ cmd_status() {
     local pid stray
     pid="$(read_pid)"
     if pid_alive "$pid"; then
-        printf '运行中：pid=%s\n' "$pid"
+        printf '运行中：pid=%s（代码版本 %s，当前 HEAD %s）\n' "$pid" "$(read_meta_head)" "$(source_head)"
         ps -o pid=,etime=,rss=,args= -p "$pid" | sed 's/^/  /'
         stray="$(find_stray_pids | grep -vx "$pid" | tr '\n' ' ')"
         [ -n "${stray// /}" ] && printf '  其它相关进程：%s\n' "$stray"
         return 0
     fi
     if [ -f "$PID_FILE" ]; then
-        rm -f "$PID_FILE"
+        rm -f "$PID_FILE" "$META_FILE"
     fi
     stray="$(find_stray_pids | tr '\n' ' ')"
     if [ -n "${stray// /}" ]; then

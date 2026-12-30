@@ -15,9 +15,10 @@ class ClipLibrary:
     #: 90+ 段动画会被整场留着（旧版线程/句柄上涨的同构风险面）。
     MAX_CLIPS = 16
     #: 精灵表单张解码图常驻内存；16 段 LRU 只按个数限流会吃掉几百 MB。
-    #: 原生 8×15×640×360 单张约 105.5 MiB，预算留到 2 张（待机 + 当前随机），
-    #: 既不清掉正在用的待机表，也不因每次换动作都重新解码整张 110MB 大表而卡顿。
-    MAX_SHEET_BYTES = 224 * 1024 * 1024
+    #: 8×15 原生表约 105.5 MiB/张；character.dsh1 的 8×23 表约 161.7 MiB、
+    #: 8×45 表约 316.4 MiB。预算留到「待机大表 + 当前大表」能同时驻留
+    #: （8×45 + 8×23 ≈ 478 MiB），既不清掉正在用的待机表，也不因换动作反复解码。
+    MAX_SHEET_BYTES = 560 * 1024 * 1024
 
     def __init__(self, frameseq_mode: str = "auto"):
         self.frameseq_mode = frameseq_mode if frameseq_mode in {"auto", "off", "only"} else "auto"

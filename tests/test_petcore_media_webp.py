@@ -233,7 +233,13 @@ def test_scaled_sheet_does_not_drift_by_the_last_row(app, tmp_path: Path, monkey
 
 
 def test_sheet_budget_keeps_aboutme_pack_sheets_at_native_frame_size() -> None:
-    """aboutme 角色包 8×15×640×360 整表 27,648,000 像素必须不触发解码缩小。"""
+    """aboutme 角色包各网格都必须不触发解码缩小。
+
+    8×15（120 帧）27.6M、8×23（180 帧，character.dsh1）42.4M、
+    8×45（360 帧）82.9M 像素，都要按原生 640×360 切帧。
+    """
     from petcore.media.sheet_clip import MAX_SHEET_PIXELS
 
     assert MAX_SHEET_PIXELS >= 5120 * 5400
+    assert MAX_SHEET_PIXELS >= 5120 * 8280
+    assert MAX_SHEET_PIXELS >= 5120 * 16200

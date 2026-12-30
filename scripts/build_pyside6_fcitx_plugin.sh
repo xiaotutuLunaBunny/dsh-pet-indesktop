@@ -50,6 +50,14 @@ FCITX_SOURCE="$WORK_DIR/fcitx5-qt"
 HEADER_OVERLAY="$WORK_DIR/header-overlay/qpa"
 BUILD_DIR="$WORK_DIR/build"
 mkdir -p "$HEADER_OVERLAY"
+cat > "$WORK_DIR/fcitx-compat.h" <<'EOF'
+#ifndef QT_GUI_REMOVED_SINCE
+#define QT_GUI_REMOVED_SINCE(a, b) 0
+#endif
+#ifndef QT_REMOVED_SINCE
+#define QT_REMOVED_SINCE(a, b) 0
+#endif
+EOF
 
 git clone --depth 1 --branch "v$PYSIDE_QT_VERSION" https://code.qt.io/qt/qtbase.git "$QTBASE_SOURCE"
 git clone --depth 1 --branch "$FCITX5_QT_TAG" https://github.com/fcitx/fcitx5-qt.git "$FCITX_SOURCE"
@@ -66,13 +74,21 @@ cmake -S "$FCITX_SOURCE" -B "$BUILD_DIR" \
     -DENABLE_QT6=ON \
     -DENABLE_QT6_WAYLAND_WORKAROUND=OFF \
     -DCMAKE_PREFIX_PATH="$SYSTEM_QT6_CMAKE" \
-    "-DCMAKE_CXX_FLAGS=-I$WORK_DIR/header-overlay"
+    "-DCMAKE_CXX_FLAGS=-I$WORK_DIR/header-overlay -include $WORK_DIR/fcitx-compat.h"
 
 # CMake 用系统 Qt6 头文件完成目标配置；先编译对象，最终链接改为 PySide6 自带 Qt 运行库。
 set +e
 cmake --build "$BUILD_DIR" --target fcitx5platforminputcontextplugin-qt6 -j2 >"$WORK_DIR/compile.log" 2>&1
 set -e
-LINK_FILE="$BUILD_DIR/qt6/platforminputcontext/CMakeFiles/fcitx5platforminputcontextplugin-qt6.dir/link.txt"
+OBJ_DIR="$BUILD_DIR/qt6/platforminputcontext/CMakeFiles/fcitx5platforminputcontextplugin-qt6.dir"
+for obj in qfcitxplatforminputcontext.cpp.o fcitxtheme.cpp.o font.cpp.o qtkey.cpp.o main.cpp.o; do
+    if [[ ! -f "$OBJ_DIR/$obj" ]]; then
+        echo "Fcitx5 插件对象文件缺失: $obj；编译日志尾部如下：" >&2
+        tail -n 120 "$WORK_DIR/compile.log" >&2
+        exit 1
+    fi
+done
+LINK_FILE="$OBJ_DIR/link.txt"
 if [[ ! -f "$LINK_FILE" ]]; then
     cat "$WORK_DIR/compile.log" >&2
     exit 1

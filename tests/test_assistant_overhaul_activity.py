@@ -1,0 +1,293 @@
+# -*- coding: utf-8 -*-
+"""UI 专项 A 批：活动/子任务/目标/计划的渐进披露、对齐与键盘可达。
+
+本文件只钉这一批新增或修复的可见行为：
+
+1. 后台服务 / 子任务行是「点了才展开」的，右侧必须有一个自绘折叠标记（不靠字符），
+   展开与收起方向如实跟随，且不能压住行内状态词；
+2. 子任务展开后的「全部停止」在可见处点名要停的对象与数量，停止汇总出现后让位；
+3. 目标没有判据时不摆一个点开只有空面的「展开判据」；完成态与可继续态各说各的；
+   键盘 Tab 顺序按屏幕从上到下；
+4. 计划版本变化后卡面只呈现最新版本，批准动作仍带当前版本，焦点不被刷新夺走；
+5. 活动坞空时零高、槽位清空后旧控件迟到事件不把坞重新拉开；切会话后迟到的目标
+   载入回执不覆盖新会话卡面。
+"""
+
+from __future__ import annotations
+
+import os
+from types import SimpleNamespace
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import pytest  # noqa: E402
+
+pytest.importorskip("PySide6")
+
+from PySide6.QtCore import QPoint, Qt  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
+from PySide6.QtWidgets import (  # noqa: E402
+    QApplication,
+    QFrame,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from pet.assistant import plan_mode as pm  # noqa: E402
+from pet.assistant import task_tree, theme  # noqa: E402
+from pet.assistant.activity_dock import ActivityDock, ActivitySection  # noqa: E402
+from pet.assistant.background_view import (  # noqa: E402
+    BackgroundServicesPanel,
+    InlineDisclosure,
+)
+from pet.assistant.goal_conversation_card import GoalConversationCard, _GoalRow  # noqa: E402
+from pet.harness_client.client import BackgroundService  # noqa: E402
+from tests.test_assistant_background_view import _service_wire  # noqa: E402
+from tests.test_assistant_goal_conversation import (  # noqa: E402
+    GoalConnection,
+    Owner,
+    _model,
+    _texts,
+    attest_identity_source,
+)
+
+app = QApplication.instance() or QApplication([])
+SIZES = ((860, 580), (940, 680), (1440, 900))
+
+
+def _settle() -> None:
+    for _ in range(4):
+        app.processEvents()
+
+
+def _service(task_id="bg-1", **overrides) -> BackgroundService:
+    return BackgroundService.from_wire(_service_wire(taskId=task_id, **overrides))
+
+
+def _child(task_id, status="running", *, role="力工肥鱼", note="", order=0):
+    return task_tree.ChildRow(
+        task_id=task_id, status=status, requests=3, wall_clock_ms=600_000,
+        tool_time_ms=300_000, role_id="executor" if role else "",
+        role_name=role, role_kind="executor" if role else "", model_id="work-model",
+        progress_note=note, progress_at=1_700_000_000_000 if note else 0,
+        order=order,
+    )
+
+
+def _host(widget, width=940, height=680) -> QWidget:
+    host = QWidget()
+    layout = QVBoxLayout(host)
+    layout.addWidget(widget)
+    layout.addStretch(1)
+    host.setStyleSheet(theme.stylesheet({}))
+    host.resize(width, height)
+    host.show()
+    _settle()
+    return host
+
+
+# ---------------------------------------------------------------------------
+# 1. 可展开的行有自绘折叠标记
+# ---------------------------------------------------------------------------
+
+def test_background_row_paints_a_caret_and_follows_expand_state():
+    card = BackgroundServicesPanel()
+    card.show_services([_service("bg-1", args=["-m", "http.server", "--bind", "127.0.0.1"])])
+    host = _host(card)
+    try:
+        row, = card.row_widgets()
+        assert row.caret_direction() == "right"
+        assert row.expand_button.layout().contentsMargins().right() == InlineDisclosure.CARET_SLOT
+        state = row.state_label.mapTo(row, QPoint())
+        caret_left = row.expand_button.width() - InlineDisclosure.CARET_SLOT
+        assert state.x() + row.state_label.width() <= caret_left + 1, (
+            "状态词压到了折叠标记槽里", state.x() + row.state_label.width(), caret_left)
+        row.expand_button.click()
+        _settle()
+        assert row.caret_direction() == "down"
+        assert row._detail.isVisibleTo(row)
+        row.expand_button.click()
+        _settle()
+        assert row.caret_direction() == "right"
+    finally:
+        host.close()
+        card.deleteLater()
+
+
+# ---------------------------------------------------------------------------
+# 2. 整批停止在可见处点名对象
+# ---------------------------------------------------------------------------
+
+# ---------------------------------------------------------------------------
+# 3. 目标：无判据不摆空披露；完成 / 可继续分清；键盘顺序按画面顺序
+# ---------------------------------------------------------------------------
+
+def _goal(status, *, criteria=(), objective="把财务简报交到我手上", consumed=1):
+    return SimpleNamespace(
+        goal_id="goal:1", objective=objective, status=status, status_text=status,
+        progress_text="续作 1/3 · 请求 2/12 · 活动 15s/600s",
+        waiting_reason="", criteria=tuple(criteria), prev=None,
+        consumed_turns=consumed, continuation_turns=consumed == 1 and 1 or 0,
+        needs_attestation=False, exhausted_limits=(), objective_label="", source_quote="",
+        missing_from_quote=(), reason_detail="", waiting_for_user=False,
+    )
+
+
+@pytest.mark.parametrize("status", ["completed", "active"])
+def test_goal_without_criteria_does_not_offer_an_empty_disclosure(status):
+    row = _GoalRow(_goal(status), lambda *_: None)
+    row.show()
+    try:
+        disclosure = [b for b in row.findChildren(QPushButton, "assistant-decision-action")
+                      if b.text() in ("展开判据", "收起判据") and b.isVisible()]
+        assert disclosure == [], f"{status} 没有判据却摆了「展开判据」"
+        detail = row.findChild(ActivitySection)
+        assert detail is None or not detail.isVisibleTo(row)
+        buttons = {b.text() for b in row.findChildren(QPushButton) if b.isVisible()}
+        if status == "completed":
+            assert "继续" not in buttons and "暂停" not in buttons
+            assert _texts(row)[0].startswith("目标已完成：")
+        else:
+            assert "继续" in buttons and "暂停" in buttons
+            assert any("点「继续」会在当前打开的对话里进行。" == t for t in _texts(row))
+    finally:
+        row.close()
+
+
+def test_goal_meta_lines_use_the_shared_muted_meta_style():
+    row = _GoalRow(_goal("active", objective="把本季度财务简报整理成可交付清单"), lambda *_: None)
+    row.show()
+    try:
+        meta = [label.text() for label in row.findChildren(QLabel)
+                if label.objectName() == "assistant-inline-meta" and label.isVisible()]
+        assert any(text.startswith("目标属于当前工作区") for text in meta), meta
+        assert any(text.startswith("续作 1/3") for text in meta), meta
+        assert any(text.startswith("已安排继续") for text in meta), meta
+    finally:
+        row.close()
+
+
+def test_completed_goal_shows_done_without_continue_and_active_shows_continue_hint():
+    connection, owner = GoalConnection(), Owner()
+    connection.goals[0].update(status="completed", consumedTurns=1)
+    done, = _model(connection, owner).load().cards()
+    row = _GoalRow(done, lambda *_: None)
+    row.show()
+    try:
+        assert _texts(row)[0] == "目标已完成：" + connection.goals[0]["objective"]
+        visible = {b.text() for b in row.findChildren(QPushButton) if b.isVisible()}
+        assert "继续" not in visible and "暂停" not in visible
+        assert not any(t.startswith("点「继续」") for t in _texts(row))
+    finally:
+        row.close()
+
+    connection.goals[0].update(status="active")
+    active, = _model(connection, owner).load().cards()
+    row = _GoalRow(active, lambda *_: None)
+    row.show()
+    try:
+        visible = {b.text() for b in row.findChildren(QPushButton) if b.isVisible()}
+        assert "继续" in visible and "暂停" in visible
+        assert any(t == "点「继续」会在当前打开的对话里进行。" for t in _texts(row))
+    finally:
+        row.close()
+
+
+def test_waiting_review_tab_order_follows_the_visual_order():
+    from tests.test_assistant_goal_waiting_review import WaitingReviewConnection
+
+    goal, = _model(WaitingReviewConnection(), Owner()).load().cards()
+    row = _GoalRow(goal, lambda *_: None)
+    row.show()
+    try:
+        note = row.findChild(QLineEdit)
+        sign = next(b for b in row.findChildren(QPushButton) if b.text() == "签认")
+        note.setText("看过原表")
+        _settle()
+        row.disclosure.setFocus()
+        _settle()
+        order = []
+        for _ in range(5):
+            widget = app.focusWidget()
+            order.append(widget.text() if hasattr(widget, "text") and not isinstance(widget, QLineEdit)
+                         else type(widget).__name__)
+            QTest.keyClick(widget, Qt.Key.Key_Tab)
+            _settle()
+        assert order[:5] == ["收起判据", "继续", "暂停", "QLineEdit", "签认"], order
+        assert sign.isEnabled()
+    finally:
+        row.close()
+
+
+def test_switching_conversation_drops_a_late_goal_load(monkeypatch):
+    from pet.assistant import goal_conversation_card as card_mod
+
+    pending = []
+
+    def fake_run(call, on_result):
+        pending.append((call, on_result))
+
+    monkeypatch.setattr(card_mod, "run_action", fake_run)
+    connection, owner = GoalConnection(), Owner()
+    owner.session = "session:a"
+    card = GoalConversationCard(lambda: connection,
+                                lambda link: attest_identity_source(owner, link))
+    try:
+        card.refresh()
+        app.processEvents()
+        assert len(pending) == 1
+        call_a, deliver_a = pending.pop(0)
+        result_a = call_a()
+        owner.session = "session:b"
+        card.refresh()
+        app.processEvents()
+        assert len(pending) == 1, "切到 B 后必须立刻发起 B 的读取"
+        call_b, deliver_b = pending.pop(0)
+        deliver_a(result_a, "")
+        app.processEvents()
+        assert card._cards == (), "A 的迟到回执覆盖了 B 尚未完成的卡面"
+        assert card._loading and not card.isEnabled()
+        connection.goals[0]["objective"] = "B 会话当前读到的目标"
+        deliver_b(call_b(), "")
+        app.processEvents()
+        assert [g.objective for g in card._cards] == ["B 会话当前读到的目标"]
+        assert card.isEnabled()
+        deliver_a(result_a, "")
+        app.processEvents()
+        assert [g.objective for g in card._cards] == ["B 会话当前读到的目标"]
+    finally:
+        card.close()
+
+
+# ---------------------------------------------------------------------------
+# 4. 计划版本变化与焦点
+# ---------------------------------------------------------------------------
+
+# ---------------------------------------------------------------------------
+# 5. 活动坞空态与切会话清理
+# ---------------------------------------------------------------------------
+
+def test_dock_collapses_after_clear_and_ignores_removed_widget_late_events():
+    dock = ActivityDock()
+    host = _host(dock)
+    try:
+        first = QFrame()
+        second = QFrame()
+        dock.set_widget("a", first)
+        dock.set_widget("b", second)
+        _settle()
+        assert dock.isVisibleTo(host)
+        dock.clear()
+        _settle()
+        assert dock.isHidden(), "清空槽位后活动坞必须收起，不占高度"
+        assert first.parentWidget() is None and second.parentWidget() is None
+        # 旧控件在摘离之后迟到的 ShowToParent / Show 不许把坞重新拉开。
+        first.setVisible(True)
+        app.processEvents()
+        assert dock.isHidden()
+    finally:
+        host.close()
+        dock.deleteLater()

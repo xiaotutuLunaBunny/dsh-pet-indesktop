@@ -159,7 +159,9 @@ def test_pat_switch_off_restores_previous_release_behavior(app, tmp_path):
 # ------------------------------------------------------------------ 双击
 
 
-def test_double_tap_upgrades_the_second_click(app, tmp_path):
+def test_double_tap_upgrades_the_second_click(app, tmp_path, monkeypatch):
+    # 普通点击池里本身也含「点击回应-元气挥手」且随机抽取；固定抽签避免偶发撞车。
+    monkeypatch.setattr(PetWindow, "_pick", staticmethod(lambda pool, exclude=None: "点击回应-开心跃动"))
     win = _make_win(app, tmp_path)
     pos = QPointF(300.0, 300.0)
     _tap(win, pos)
@@ -185,7 +187,8 @@ def test_third_rapid_tap_falls_back_to_normal_click(app, tmp_path):
     win.close()
 
 
-def test_double_tap_switch_off_keeps_plain_clicks(app, tmp_path):
+def test_double_tap_switch_off_keeps_plain_clicks(app, tmp_path, monkeypatch):
+    monkeypatch.setattr(PetWindow, "_pick", staticmethod(lambda pool, exclude=None: "点击回应-开心跃动"))
     win = _make_win(app, tmp_path, cute_double_tap_enabled=False)
     pos = QPointF(300.0, 300.0)
     _tap(win, pos)

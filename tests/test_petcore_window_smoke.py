@@ -230,3 +230,106 @@ def test_remember_geometry_adopts_the_screen_under_the_body(qapp, tmp_path, monk
     assert config.get("screen_name") == "right"
     window.shutdown()
 
+
+def _dual_screen_layout() -> ScreenLayout:
+    return ScreenLayout(
+        (
+            ScreenInfo("HDMI-0", 0, 0, 1920, 1080, 1.0),
+            ScreenInfo("DP-4", 1920, 0, 2560, 1600, 1.0),
+        ),
+        "DP-4",
+    )
+
+
+def test_transient_single_screen_keeps_saved_screen_then_reanchors(
+    qapp, tmp_path, monkeypatch
+) -> None:
+    """登录初期只枚举到一块屏时先临时落位，不写回配置；目标屏出现后按原比例归位。"""
+    from petcore.platform import screens
+
+    single = ScreenLayout((ScreenInfo("HDMI-0", 0, 0, 1920, 1080, 1.0),), "HDMI-0")
+    monkeypatch.setattr(screens, "snapshot_from_qt", lambda: single)
+    monkeypatch.setattr(PetWindow, "say", lambda self, *args, **kwargs: None)
+    character = _fallback()
+    window, _host, config = _window(tmp_path, character)
+    config.set("multi_screen", True)
+    config.set("screen_name", "DP-4")
+    config.set(
+        "positions",
+        {
+            character.id: {
+                "screen_name": "DP-4",
+                "rx": 1.0,
+                "ry": 1.0,
+                "body_rx": 1.0,
+                "body_ry": 1.0,
+                "pos_x": 4171,
+                "pos_y": 1363,
+            }
+        },
+    )
+    try:
+        window.start(character)
+        assert config.get("screen_name") == "DP-4"
+        saved = (config.get("positions") or {})[character.id]
+        assert saved["screen_name"] == "DP-4"
+        assert (saved["pos_x"], saved["pos_y"]) == (4171, 1363)
+
+        live = _dual_screen_layout()
+        monkeypatch.setattr(screens, "snapshot_from_qt", lambda: live)
+        window.handle_screens_changed()
+        assert config.get("screen_name") == "DP-4"
+        assert window.x() + window.width() == 4480
+        assert window.y() + window.height() == 1600
+        assert (config.get("positions") or {})[character.id]["screen_name"] == "DP-4"
+    finally:
+        window.shutdown()
+
+
+def test_mirrored_startup_layout_reanchors_after_displays_extend(
+    qapp, tmp_path, monkeypatch
+) -> None:
+    """SDDM 镜像布局（1920x1080 重叠）变成左右扩展后，按原比例回到目标屏，不留在另一块屏。"""
+    from petcore.platform import screens
+
+    mirrored = ScreenLayout(
+        (
+            ScreenInfo("HDMI-0", 0, 0, 1920, 1080, 1.0),
+            ScreenInfo("DP-4", 0, 0, 1920, 1080, 1.0),
+        ),
+        "DP-4",
+    )
+    monkeypatch.setattr(screens, "snapshot_from_qt", lambda: mirrored)
+    monkeypatch.setattr(PetWindow, "say", lambda self, *args, **kwargs: None)
+    character = _fallback()
+    window, _host, config = _window(tmp_path, character)
+    config.set("multi_screen", True)
+    config.set("screen_name", "DP-4")
+    config.set(
+        "positions",
+        {
+            character.id: {
+                "screen_name": "DP-4",
+                "rx": 1.0,
+                "ry": 1.0,
+                "body_rx": 1.0,
+                "body_ry": 1.0,
+                "pos_x": 100,
+                "pos_y": 100,
+            }
+        },
+    )
+    try:
+        window.start(character)
+        assert window.x() + window.width() <= 1920
+        live = _dual_screen_layout()
+        monkeypatch.setattr(screens, "snapshot_from_qt", lambda: live)
+        window.handle_screens_changed()
+        assert window.x() + window.width() == 4480
+        assert window.y() + window.height() == 1600
+        saved = (config.get("positions") or {})[character.id]
+        assert saved["screen_name"] == "DP-4"
+        assert saved["pos_x"] == window.x()
+    finally:
+        window.shutdown()
+

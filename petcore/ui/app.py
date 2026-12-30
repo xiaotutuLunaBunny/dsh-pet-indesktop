@@ -2417,6 +2417,9 @@ def _wire_screens(app: QApplication, manager) -> None:
     app.screenAdded.connect(lambda screen: (watch(screen), refresh()))
     app.screenRemoved.connect(refresh)
     app.primaryScreenChanged.connect(refresh)
+    # restore() 在接线之前已经跑过；若 Qt 在事件循环启动前就吃掉了首轮 RandR 变化
+    # （登录镜像布局 -> 扩展布局），对应信号不会补发，这里补一次兜底校准。
+    QTimer.singleShot(0, manager.handle_screens_changed)
 
 
 def run(

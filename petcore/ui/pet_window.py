@@ -1463,22 +1463,28 @@ class PetWindow(PetSurface):
             return x, y
         return clamp_to_screen(x, y, screen.rect, self._body_local)
 
+    def _saved_screen_state(
+        self, *, pos_x: int | None = None, pos_y: int | None = None
+    ) -> ScreenState:
+        saved = (self.config.get("positions") or {}).get(self.character_id) or {}
+
+        def pick(key: str):
+            value = saved.get(key)
+            return value if value is not None else self.config.get(key)
+
+        return ScreenState(
+            screen_name=saved.get("screen_name") or self.config.get("screen_name"),
+            rx=pick("rx"),
+            ry=pick("ry"),
+            body_rx=pick("body_rx"),
+            body_ry=pick("body_ry"),
+            pos_x=pick("pos_x") if pos_x is None else pos_x,
+            pos_y=pick("pos_y") if pos_y is None else pos_y,
+        )
+
     def _restore_geometry(self, *, persist: bool = True) -> None:
         self._layout = screen_mod.snapshot_from_qt()
-        saved = (self.config.get("positions") or {}).get(self.character_id) or {}
-        state = ScreenState(
-            screen_name=saved.get("screen_name") or self.config.get("screen_name"),
-            rx=saved.get("rx") if saved.get("rx") is not None else self.config.get("rx"),
-            ry=saved.get("ry") if saved.get("ry") is not None else self.config.get("ry"),
-            body_rx=saved.get("body_rx")
-            if saved.get("body_rx") is not None
-            else self.config.get("body_rx"),
-            body_ry=saved.get("body_ry")
-            if saved.get("body_ry") is not None
-            else self.config.get("body_ry"),
-            pos_x=saved.get("pos_x") if saved.get("pos_x") is not None else self.config.get("pos_x"),
-            pos_y=saved.get("pos_y") if saved.get("pos_y") is not None else self.config.get("pos_y"),
-        )
+        state = self._saved_screen_state()
         x, y, name = screen_mod.restore_position(
             state,
             self._layout,
@@ -1487,6 +1493,13 @@ class PetWindow(PetSurface):
             body_local=self._body_local,
         )
         self.move(x, y)
+        saved_screen_name = state.screen_name
+        if saved_screen_name and self._layout.by_name(saved_screen_name) is None:
+            # 启动瞬间布局可能是暂态（登录时 SDDM 先把双屏镜像成 1920x1080、
+            # 屏幕热插拔竞态等），配置里的目标屏还没枚举出来。先放到可见屏，
+            # 但绝不写回配置，否则会把主/副屏归属与比例永久改坏；等屏幕事件
+            # 到达后由 handle_screens_changed 按原配置重新落位。
+            return
         self._remember_geometry(name, persist=persist)
 
     def _remember_geometry(self, screen_name: str | None = None, *, persist: bool = True) -> None:
@@ -1540,18 +1553,32 @@ class PetWindow(PetSurface):
         self._edge_probe.cancel("screens", restore=True)
         if self._layout is None:
             return
+        previous = self._layout
         current = screen_mod.snapshot_from_qt()
-        state = ScreenState(
-            screen_name=self.config.get("screen_name"),
-            rx=self.config.get("rx"),
-            ry=self.config.get("ry"),
-            body_rx=self.config.get("body_rx"),
-            body_ry=self.config.get("body_ry"),
-            pos_x=self.x(),
-            pos_y=self.y(),
-        )
+        if current == previous:
+            return
+        state = self._saved_screen_state(pos_x=self.x(), pos_y=self.y())
+        saved_name = state.screen_name
+        before = previous.by_name(saved_name) if saved_name else None
+        after = current.by_name(saved_name) if saved_name else None
+        # 目标屏重新出现，或同一块屏的几何变了（例如登录初期 1920x1080 镜像布局
+        # 变成 1920,0 2560x1600 扩展布局、改分辨率/缩放）：按保存的比例重新落位。
+        # 只沿用旧坐标再 clamp 会把宠物留在另一块屏上，表现为主/副屏记混。
+        if after is not None and (before is None or before.rect != after.rect):
+            x, y, name = screen_mod.restore_position(
+                state,
+                current,
+                self.width(),
+                self.height(),
+                body_local=self._body_local,
+            )
+            self._layout = current
+            self.move(x, y)
+            self._remember_geometry(name)
+            self.say("显示器布局改变了，我把位置重新放到可见区域了。")
+            return
         migrated = screen_mod.migrate_layout(
-            self._layout,
+            previous,
             current,
             state,
             self.width(),

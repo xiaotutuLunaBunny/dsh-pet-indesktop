@@ -209,10 +209,12 @@ def test_legacy_manifest_clips_can_declare_a_sheet(tmp_path: Path) -> None:
     assert animations[0].graph is GraphType.MOVE
 
 
-def test_scaled_sheet_does_not_drift_by_the_last_row(app, tmp_path: Path) -> None:
+def test_scaled_sheet_does_not_drift_by_the_last_row(app, tmp_path: Path, monkeypatch) -> None:
     from PySide6.QtGui import QImageReader
-    from petcore.media.sheet_clip import MAX_SHEET_PIXELS
+    from petcore.media import sheet_clip
 
+    budget = 4_000_000
+    monkeypatch.setattr(sheet_clip, "MAX_SHEET_PIXELS", budget)
     path = tmp_path / "grid.webp"
     sheet = Image.new("RGB", (8 * 208, 45 * 117), "navy")
     sheet.paste("orange", (7 * 208, 44 * 117, *sheet.size))
@@ -221,9 +223,17 @@ def test_scaled_sheet_does_not_drift_by_the_last_row(app, tmp_path: Path) -> Non
     clip = SheetClip(SheetSpec(path, 208, 117, 8, 45, 360, 12))
     try:
         assert not clip.error
-        assert clip.estimated_bytes() <= 4 * MAX_SHEET_PIXELS
+        assert clip.estimated_bytes() <= 4 * budget
+        assert clip._frame_w < 208, "超预算的表必须等比缩小"
         assert clip.jumpToFrame(359)
         assert clip.currentImage().pixelColor(3, 3).red() > 230
         assert QImageReader.allocationLimit() == before
     finally:
         clip.close()
+
+
+def test_sheet_budget_keeps_aboutme_pack_sheets_at_native_frame_size() -> None:
+    """aboutme 角色包 8×15×640×360 整表 27,648,000 像素必须不触发解码缩小。"""
+    from petcore.media.sheet_clip import MAX_SHEET_PIXELS
+
+    assert MAX_SHEET_PIXELS >= 5120 * 5400

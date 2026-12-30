@@ -14,8 +14,11 @@ from PySide6.QtGui import QImage, QImageReader
 
 from ..contracts.content import SheetSpec
 
-#: 单张精灵表解码后的像素预算；aboutme-pets 的 8×15×640×360 会缩小到约 54%（单张约 32MB）。
-MAX_SHEET_PIXELS = 8_000_000
+#: 单张精灵表解码后的像素预算。
+#: aboutme-pets 角色包是 8×15 网格、每格 640×360（整表 5120×5400 = 27,648,000 像素）：
+#: 预算必须覆盖这种整表原生分辨率，否则解码阶段会把每格压到约 344×193，再放大回
+#: 640×360 画布绘制就是用户看到的「宠物模糊」。更大的表（如 8×45 的 360 帧表）仍等比缩小。
+MAX_SHEET_PIXELS = 28_000_000
 _FRAME_CACHE = 4
 
 

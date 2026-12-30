@@ -1493,7 +1493,16 @@ class PetWindow(PetSurface):
         if self._layout is None:
             return
         self._layout = screen_mod.snapshot_from_qt()
-        name = screen_name or self.config.get("screen_name")
+        if screen_name:
+            name = screen_name
+        else:
+            # 跨屏拖拽（multi_screen）后按身体框当前所在屏归属，而不是沿用旧
+            # screen_name——否则拖到副屏后仍按原屏记比例，下次启动会被拉回原屏。
+            current = screen_mod.screen_for_rect(self.body_rect(), self._layout)
+            if current is not None:
+                name = current.name
+            else:
+                name = self.config.get("screen_name")
         screen = self._layout.by_name(name) if name else None
         if screen is None:
             screen = screen_mod.screen_for_rect(self.body_rect(), self._layout)

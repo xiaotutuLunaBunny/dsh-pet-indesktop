@@ -167,3 +167,9 @@ def test_check_command_is_read_only(tmp_path: Path) -> None:
     assert "config.json" not in created
     assert "migration-backup" not in created
     assert "config.json" not in [name for name in before if name == "config.json"]
+
+def test_multi_screen_defaults_to_true(tmp_path: Path) -> None:
+    """桌宠默认允许拖到其他显示器（2026-12-30 用户要求跨屏）。"""
+    assert DEFAULTS["multi_screen"] is True
+    assert Config.load(tmp_path).get("multi_screen") is True
+

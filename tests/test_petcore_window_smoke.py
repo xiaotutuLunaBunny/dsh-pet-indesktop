@@ -208,3 +208,25 @@ def test_legacy_character_plays_webm(qapp, tmp_path) -> None:
         deadline.stop()
         window.shutdown()
         window.close()
+
+def test_remember_geometry_adopts_the_screen_under_the_body(qapp, tmp_path, monkeypatch) -> None:
+    """跨屏拖拽后按身体所在屏更新 screen_name，恢复位置不会又被拉回旧屏。"""
+    from petcore.platform import screens
+
+    layout = ScreenLayout(
+        (
+            ScreenInfo("left", 0, 0, 1920, 1080, 1.0),
+            ScreenInfo("right", 1920, 0, 2560, 1600, 1.0),
+        ),
+        "left",
+    )
+    monkeypatch.setattr(screens, "snapshot_from_qt", lambda: layout)
+    window, _host, config = _window(tmp_path, _fallback())
+    window.start(_fallback())
+    config.set("screen_name", "left")
+    config.set("multi_screen", True)
+    window.move(2600, 1100)
+    window._remember_geometry()
+    assert config.get("screen_name") == "right"
+    window.shutdown()
+

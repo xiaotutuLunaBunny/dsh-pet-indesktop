@@ -275,7 +275,7 @@ DEFAULTS: dict[str, Any] = {
     "scale": 0.72,
     "always_on_top": True,
     "click_through": False,
-    "multi_screen": False,
+    "multi_screen": True,
     "screen_name": None,
     "rx": None,
     "ry": None,
@@ -1425,7 +1425,7 @@ class Config:
         )
         normalized["always_on_top"] = _bool(normalized.get("always_on_top"), True)
         normalized["click_through"] = _bool(normalized.get("click_through"), False)
-        normalized["multi_screen"] = _bool(normalized.get("multi_screen"), False)
+        normalized["multi_screen"] = _bool(normalized.get("multi_screen"), True)
         normalized["screen_name"] = _optional_text(normalized.get("screen_name"))
         normalized["rx"] = _optional_number(normalized.get("rx"))
         normalized["ry"] = _optional_number(normalized.get("ry"))

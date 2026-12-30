@@ -49,6 +49,7 @@ from .prompt import PromptBuilder, load_character_manifest
 from . import themes as chat_themes
 from .service import ChatService
 from .session_store import SessionStore
+from .trajectory_widgets import TrajectoryView
 from .utils import _short_title
 from ..context_menus.icons import vector_widget_icon
 
@@ -1428,6 +1429,28 @@ class ChatWindow(QDialog):
         header_status_layout.addStretch(1)
         title_text.addWidget(self.header_status)
         title_layout.addLayout(title_text)
+
+        # 顶层「对话 / 轨迹」视图切换（嵌在标题行内：不新增整行，
+        # 保持 scroll / composer / spacer 的既有几何不变）。
+        self._current_view = "对话"
+        self.view_tab_bar = QFrame(self.title_bar)
+        self.view_tab_bar.setObjectName("view-tab-bar")
+        view_tab_layout = QHBoxLayout(self.view_tab_bar)
+        view_tab_layout.setContentsMargins(0, 0, 0, 0)
+        view_tab_layout.setSpacing(6)
+        self.view_tab_buttons: dict[str, QToolButton] = {}
+        for _name in ("对话", "轨迹"):
+            _button = QToolButton(self.view_tab_bar)
+            _button.setObjectName("view-tab")
+            _button.setText(_name)
+            _button.setCheckable(True)
+            _button.setChecked(_name == self._current_view)
+            _button.setCursor(Qt.CursorShape.PointingHandCursor)
+            _button.clicked.connect(lambda _=False, n=_name: self._switch_view(n))
+            view_tab_layout.addWidget(_button)
+            self.view_tab_buttons[_name] = _button
+        title_layout.addWidget(self.view_tab_bar)
+        title_layout.addSpacing(10)
         title_layout.addStretch(1)
         self.sidebar_toggle_button = QToolButton(self.title_bar)
         self.sidebar_toggle_button.setObjectName("sidebar-toggle-button")
@@ -1526,6 +1549,11 @@ class ChatWindow(QDialog):
             0, 0, QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Expanding
         )
         chat_main_layout.addSpacerItem(self.content_bottom_spacer)
+
+        # 轨迹页懒构建：默认 None，首次切到「轨迹」时才构造（见
+        # _ensure_trajectory_view）。避免每个开窗都白建一套甘特/列表/详情
+        # 子控件——绝大多数会话从不进入轨迹页。
+        self.trajectory_view = None
 
         self.sidebar_scrim = SidebarScrim(self.phone_shell)
         self.sidebar_scrim.setObjectName("sidebar-scrim")
@@ -1634,6 +1662,8 @@ class ChatWindow(QDialog):
         except OSError:
             pass
         self._apply_header_avatar_style()
+        if getattr(self, "trajectory_view", None) is not None:
+            self.trajectory_view.set_accent(self.accent_color)
         for bubble in self._bubbles:
             self._apply_avatar_style(bubble.avatar, self.accent_color if bubble.role == "assistant" else "#2b75d6")
         self.update()
@@ -1749,6 +1779,8 @@ class ChatWindow(QDialog):
         # 批量结束统一一次全量宽度刷新（批量期间每条只设自己的宽度，消 O(n²)）
         self._update_bubble_widths()
         self._bottom()
+        # 会话重载后轨迹页若正显示则跟随重建（select/delete/append 都经此路径）
+        self._sync_trajectory()
 
     def _insert_load_earlier_row(self) -> None:
         row = QPushButton(self.timeline_host)
@@ -1887,6 +1919,16 @@ class ChatWindow(QDialog):
         """Center an empty composer; otherwise pin it below a top-down timeline."""
         if not hasattr(self, "scroll"):
             return
+        # 轨迹页占满对话区：scroll 已隐藏，此处不得再把两侧 spacer 撑成
+        # Expanding（否则 _load→_set_empty_state 的 singleShot 会与切换抢布局）。
+        if getattr(self, "_current_view", "对话") == "轨迹":
+            self.content_top_spacer.changeSize(
+                0, 0, QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed
+            )
+            self.content_bottom_spacer.changeSize(
+                0, 0, QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed
+            )
+            return
         empty = self.message_stack.currentWidget() is self.empty_page
         if empty:
             self.content_top_spacer.changeSize(
@@ -1911,6 +1953,63 @@ class ChatWindow(QDialog):
             self.chat_main_layout.setStretchFactor(self.scroll, 1)
         self.chat_main_layout.invalidate()
         self.message_host_layout.invalidate()
+
+    def _switch_view(self, name: str) -> None:
+        """顶层「对话 / 轨迹」切换。
+
+        轨迹页隐藏 scroll / composer 并折叠两侧 spacer，让 ``trajectory_view`` 占满
+        对话区；切回对话时恢复既有高度跟随逻辑。进入轨迹页时才按需重建数据，
+        非每帧、无网络、无线程。
+        """
+        if name == self._current_view:
+            return
+        self._current_view = name
+        for tab, button in self.view_tab_buttons.items():
+            button.setChecked(tab == name)
+        show_traj = name == "轨迹"
+        if show_traj:
+            self._ensure_trajectory_view().setVisible(True)
+        elif self.trajectory_view is not None:
+            self.trajectory_view.setVisible(False)
+        self.scroll.setVisible(not show_traj)
+        self.composer_card.setVisible(not show_traj)
+        if show_traj:
+            self.content_top_spacer.changeSize(
+                0, 0, QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed
+            )
+            self.content_bottom_spacer.changeSize(
+                0, 0, QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed
+            )
+            self.chat_main_layout.invalidate()
+            self._rebuild_trajectory()
+        else:
+            self._update_conversation_height()
+            self._bottom()
+
+    def _ensure_trajectory_view(self) -> TrajectoryView:
+        """首次进入轨迹页时才构造 TrajectoryView（懒建，不拖常态开窗）。
+
+        挂在 ``chat_main_layout`` 末尾（content_bottom_spacer 之后），切上时由
+        _switch_view 折叠两侧 spacer 并置 stretch。常态对话页零额外子控件。
+        """
+        if self.trajectory_view is None:
+            view = TrajectoryView(self.chat_main)
+            view.hide()
+            self.chat_main_layout.addWidget(view, 1)
+            view.set_accent(self.accent_color)
+            self.trajectory_view = view
+        return self.trajectory_view
+
+    def _rebuild_trajectory(self) -> None:
+        """按当前选中会话重建轨迹视图（跟随 ``self.session``）。"""
+        view = self._ensure_trajectory_view()
+        view.set_session(self.session)
+        view.set_accent(self.accent_color)
+
+    def _sync_trajectory(self) -> None:
+        """会话内容变化后的联动：仅当已建且正停在轨迹页时重建，否则下次进入再建。"""
+        if self._current_view == "轨迹" and self.trajectory_view is not None:
+            self._rebuild_trajectory()
 
     def _set_bubble_width(self, bubble: MessageBubble) -> None:
         available = max(
@@ -2102,6 +2201,7 @@ class ChatWindow(QDialog):
         self._set_empty_state(True)
         self._refresh_sessions()
         self._reset()
+        self._sync_trajectory()
 
     def select_session(self, session_id: str) -> None:
         if not session_id or session_id == self.session.session_id:
@@ -2166,6 +2266,7 @@ class ChatWindow(QDialog):
         self._set_empty_state(True)
         self._refresh_sessions()
         self._reset()
+        self._sync_trajectory()
 
     def append_look_sync(self, user_text: str, reply: str) -> None:
         """「看看屏幕」的问答同步进当前会话，之后可在聊天历史里回看。

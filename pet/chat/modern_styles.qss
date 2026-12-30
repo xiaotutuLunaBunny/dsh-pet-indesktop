@@ -143,3 +143,13 @@ QPushButton#load-earlier-button {
     font-size: 12px; padding: 4px 12px;
 }
 QPushButton#load-earlier-button:hover { color: @ACCENT@; }
+
+/* 顶层「对话 / 轨迹」视图切换（嵌在标题行内，背景透明、无边框） */
+QFrame#view-tab-bar { background: transparent; border: none; }
+QToolButton#view-tab {
+    min-height: 26px; padding: 2px 12px; border: none; border-radius: 8px;
+    background: transparent; color: #626a76; font-size: 13px; font-weight: 500;
+}
+QToolButton#view-tab:hover { background: #f0f2f5; }
+QToolButton#view-tab:checked { color: @ACCENT@; background: #eaf2ff; font-weight: 600; }
+QWidget#trajectory-view { background: #ffffff; }

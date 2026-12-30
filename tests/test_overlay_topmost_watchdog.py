@@ -55,7 +55,7 @@ def _settle(rounds: int = 3) -> None:
 def _deliver_deletes(*objects) -> None:
     """逐对象定向派发 DeferredDelete（对象已销毁时静默跳过）。
 
-    进程级 ``sendPostedEvents(None, DeferredDelete)`` 被 ``tests/conftest.py:377-383``
+    进程级 ``sendPostedEvents(None, DeferredDelete)`` 被 ``tests/conftest.py::_close_qt_top_level_widgets``
     否决：它会把别的测试/别的模块排下的删除任务集中引爆在当前用例上（全量套件偶发
     0xC0000005、崩溃点随当前测试漂移的既定机制）。照 ``tests/conftest.py::_close_qt_top_level_widgets`` 与
     ``tests/test_sprite_bubble.py:194-208``，只给自己排下的那一个对象派发。

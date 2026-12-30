@@ -1,0 +1,27 @@
+# 记忆脑模块自带声明（本地定制模块，随 2026-12-30 合并对齐上游声明层）。
+# 装载器：pet/module_manifest.py；schema 说明见该文件头。
+# 过渡期与 pet/features.py 的 STATIC_FEATURES 并存——两处同 id 必须逐字段一致，
+# 不一致会让 import 直接报错（不是告警）。
+#
+# 实现全在 pet/brain/（runtime / bus / map_window / graph / decay / life_loop …）。
+# 模块 id 与包名不同，所以声明目录按 id 命名、里面只有本文件——entry 指向
+# 真正的实现包。硬依赖 chat；voice 是可选增强。
+schema_version = 1
+
+[module]
+id = "memory_brain"
+name = "记忆脑"
+desc = "长期记忆的向量/图谱检索、遗忘曲线代谢、情绪判读与生活回路，并可开脑图窗口观察。"
+category = "智能"
+batch = 3
+entry = "pet.brain"
+
+search_aliases = ["记忆脑", "长期记忆", "脑图", "遗忘曲线", "向量检索", "memory brain"]
+requires = ["chat"]
+optional_deps = ["voice"]
+menu_action_ids = ["brain_map"]
+config_keys = ["memory_brain"]
+needs_network = true
+needs_paid = false
+needs_external_process = false
+entry_names = ["「打开脑图」窗口与对话记忆的增强检索/代谢/情绪"]

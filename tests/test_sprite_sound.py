@@ -98,7 +98,7 @@ def test_throttle(monkeypatch):
 
 
 def test_click_gate_does_not_silence_collision(monkeypatch):
-    """旧契约：点击与碰撞**各一门**（window.py:3510 点击 / :3526 碰撞）。
+    """旧契约：点击与碰撞**各一门**（window.py::_on_click 点击 / window.py::_play_collision_sound 碰撞）。
 
     本用例此前用 ``click_sound_enabled=False`` 断言"两路都静音"，钉住的正是
     overlay 的单门错语义；现按旧契约改为逐门验证——不是为了让实现过测而降低要求。

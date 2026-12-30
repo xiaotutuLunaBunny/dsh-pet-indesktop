@@ -37,7 +37,7 @@ class BrainRuntimeAssembly:
         if config_dir is None:
             return
         try:
-            from .brain.runtime import get_runtime
+            from ..brain.runtime import get_runtime
             self._brain_runtime = get_runtime(
                 config=self.config,
                 config_dir=config_dir,
@@ -63,7 +63,7 @@ class BrainRuntimeAssembly:
         except Exception:
             logging.exception("退出时收口记忆脑失败")
         try:
-            from .brain.runtime import reset_runtime_for_tests
+            from ..brain.runtime import reset_runtime_for_tests
             reset_runtime_for_tests()
         except Exception:
             logging.debug("解除记忆脑单例失败", exc_info=True)
@@ -97,7 +97,7 @@ class BrainRuntimeAssembly:
     def _brain_is_quiet(self) -> bool:
         """免打扰判定（生活回路安静时段之一）：复用 quiet_mode；取不到按 False。"""
         try:
-            from . import quiet_mode
+            from .. import quiet_mode
             probe = getattr(quiet_mode, "is_quiet", None)
             if callable(probe):
                 return bool(probe())
@@ -115,8 +115,8 @@ class BrainRuntimeAssembly:
         config = self.config
 
         def _complete(messages):
-            from .chat.memory_extract import _complete as _mc_complete
-            from .chat.providers import OpenAICompatibleProvider
+            from ..chat.memory_extract import _complete as _mc_complete
+            from ..chat.providers import OpenAICompatibleProvider
             provider = provider_holder.get("p")
             if provider is None:
                 provider = OpenAICompatibleProvider()
@@ -142,8 +142,8 @@ class BrainRuntimeAssembly:
             logging.info("记忆脑模块未激活，忽略「打开脑图」请求")
             return
         self._sync_brain_runtime()
-        from .brain.bus import get_bus
-        from .brain.map_window import BrainMapDialog
+        from ..brain.bus import get_bus
+        from ..brain.map_window import BrainMapDialog
 
         config_dir = getattr(self.config, "dir", None)
         instance_id = str(getattr(self.config, "instance_id", "") or "")

@@ -372,6 +372,9 @@
   "test_assistant_visual_tokens.py": [
     "test_a4_the_shared_thinking_panel_still_reports_length_by_default"
   ],
+  "test_brain_map_panels.py": [
+    "test_panels_render_without_crashing"
+  ],
   "test_c4_cache_authority.py": [
     "test_cold_key_beyond_head_uses_authorized_original",
     "test_current_attachment_suffix_is_not_original",

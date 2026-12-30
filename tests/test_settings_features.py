@@ -6,7 +6,7 @@ seam 是真实的 ``ModernSettingsDialog`` + 真实 ``Config``（tmp_path 落盘
 
 覆盖（对应 docs/SETTINGS-CHANGE-GATES.md 准出）：
 
-- 页面装配：17 张功能卡、按 features 分组的 5 个分组、侧栏「功能」在「桌面组件」之后；
+- 页面装配：18 张功能卡、按 features 分组的 5 个分组、侧栏「功能」在「桌面组件」之后；
 - staged 语义：开关只改内存 pending 集，**不落盘**；
 - ``write_to_config``：有改动才 ``config.set``、未改动不碰配置（不触发无谓写盘）；
 - 「全部关闭」→ 保存后盘上 ``enabled=[]``（合法空集，不回退成全激活）；
@@ -70,7 +70,7 @@ def dialog(tmp_path, monkeypatch):
 def test_page_builds_all_feature_cards_grouped_by_category(dialog):
     page = _page(dialog)
     specs = all_features()
-    assert len(specs) == 17, "清单变了（本用例按 17 模块钉住，变了请同步）"
+    assert len(specs) == 18, "清单变了（本用例按 18 模块钉住，变了请同步）"
     for spec in specs:
         card = page.findChild(settings_mod.QFrame, f"featureCard_{spec.id}")
         assert card is not None, f"缺卡片：{spec.id}"
@@ -234,7 +234,7 @@ def test_enable_all_and_recommended_suite_only_touch_pending(dialog):
     # 这类是可选小玩意，不在推荐里。
     assert set(page.pending()) == {
         "todo", "chat", "assistant", "file_interpret", "vision", "proactive",
-        "dynamic_island", "quick_launch",
+        "memory_brain", "dynamic_island", "quick_launch",
     }
     assert set(page.pending()).isdisjoint({"weather", "divination", "festival", "voice"})
     page.findChild(QPushButton, "featureEnableAll").click()
@@ -353,8 +353,8 @@ def test_every_card_offers_a_module_reset_button(dialog):
     （``vision_capture_command``）已随外部命令截图后端撤出，视觉又只剩两行快捷键控件。
     """
     page = _page(dialog)
-    assert len(page._cards) == 17, "清单变了（本用例按 17 模块钉住，变了请同步）"
-    no_resettable_rows = {"quick_launch", "assistant", "vision"}
+    assert len(page._cards) == 18, "清单变了（本用例按 18 模块钉住，变了请同步）"
+    no_resettable_rows = {"quick_launch", "assistant", "vision", "memory_brain"}
     if sys.platform != "win32":
         no_resettable_rows.update({"proactive", "stream_capture"})
     for fid, card in page._cards.items():

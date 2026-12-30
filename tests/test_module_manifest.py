@@ -64,6 +64,7 @@ DECLARATION_ONLY = {
     "cross_screen",
     "system_tools",
     "vision",
+    "memory_brain",
 }
 
 _MINIMAL = """schema_version = 1

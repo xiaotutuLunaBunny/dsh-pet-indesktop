@@ -87,7 +87,7 @@ def _deferred_targets() -> list:
 
 
 def _pump_deferred() -> None:
-    """把 DeferredDelete 排干再 gc —— 逐对象定向派发（照 `tests/conftest.py:377-399`）。
+    """把 DeferredDelete 排干再 gc —— 逐对象定向派发（照 `tests/conftest.py::_close_qt_top_level_widgets`）。
 
     契约与旧实现一致（排干 `deleteLater()` 投递的删除任务，再 `gc.collect()`），
     只把**派发范围**从"整个进程的排队删除任务"收窄到"当前存活对象图上够得着的那些"。

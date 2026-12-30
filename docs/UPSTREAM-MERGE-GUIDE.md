@@ -106,7 +106,7 @@ git -c http.proxy=socks5h://127.0.0.1:7897 push origin main
 
 | 本地功能 | 核心实现位置 | 合并后必须核对的接线点 |
 |---|---|---|
-| 记忆脑 `memory_brain` | `pet/brain/*`、`pet/brain/runtime.py` | `pet/services/brain_runtime.py::BrainRuntimeAssembly`（`_sync_brain_runtime`/`_close_brain_runtime`/`open_brain_map` 等），`AppShell` 继承该 mixin；`pet/services/window_wiring.py` 的 `on_open_brain_map`；`pet/services/app_exit.py` 的关闭步骤；`pet/services/island.py` 的 `runtime.on_reply`；`pet/context_menus/registry.py::add_open_brain_map`；`pet/config.py` 的 `_merge_memory_brain_data`；`pet/chat/memory_recall.py` 的 `rrf`/`recall_fused`。 |
+| 记忆脑 `memory_brain` | `pet/brain/*`、`pet/brain/runtime.py`、`pet/memory_brain/module.toml`（声明目录，实现入口 `entry = "pet.brain"`） | `pet/services/brain_runtime.py::BrainRuntimeAssembly`（`_sync_brain_runtime`/`_close_brain_runtime`/`open_brain_map` 等），`AppShell` 继承该 mixin；`pet/services/window_wiring.py` 的 `on_open_brain_map`；`pet/services/app_exit.py` 的关闭步骤；`pet/services/island.py` 的 `runtime.on_reply`；`pet/context_menus/registry.py::add_open_brain_map`；`pet/config.py` 的 `_merge_memory_brain_data`；`pet/chat/memory_recall.py` 的 `rrf`/`recall_fused`。 |
 | 可爱互动 / 复杂互动 | `pet/cute_touch.py`、`pet/cute_extra*.py`、`pet/cute_companion_window.py`、`pet/cute_shell_hooks.py` | `OverlayShell(CuteShellHooks, ScreenHosts, ScreenGeometry, QObject)`；`pet/screen_host/hosts.py` 的 `_cute` 属性、`host.cute`/`host.cute_extra` 构建、`extras` 顺序、`cute.forget` 监听；`pet/overlay_shell.py` 的鼠标事件与显隐/退出钩子；legacy 侧 `pet/window.py` + `pet/window_optional_services.py` 的 press/drag/click/物理转发。 |
 | 对话轨迹标签页 | `pet/chat/trajectory.py`、`pet/chat/trajectory_widgets.py` | `pet/chat/widgets.py` 标题行 `view_tab_bar`、`trajectory_view` 懒构建、`_switch_view`/`_ensure_trajectory_view`/`_rebuild_trajectory`/`_sync_trajectory`；`pet/chat/window_base.py` 的 `_sync_trajectory` 基方法与 `_load`/`clear_session` 调用。 |
 | Linux fcitx 插件 ABI 诊断 | `pet/platform_linux.py`（`prime_qt_runtime_libraries`、`find_input_method_plugins`、`probe_input_method_plugin`、`warn_if_fcitx_plugin_unusable`、`_x11_bypass_wm_flag`） | `pet/app.py` 中 `main()` 在 `_setup_logging` 后调用 `_warn_if_fcitx_plugin_unusable`（别名指向 `platform_linux.warn_if_fcitx_plugin_unusable`）；`pet/overlay_window.py` 导入 `_x11_bypass_wm_flag`；`scripts/build_pyside6_fcitx_plugin.sh`；`./petctl.sh setup-im`。 |
@@ -149,6 +149,13 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -q \
   tests/test_brain_runtime.py tests/test_brain_recall_fused.py \
   tests/test_memory_recall.py tests/test_menu_response.py
 
+# 声明层 / 清单 / 设置页 / 文档引用守卫（合并后必须全绿；2026-12-30 修复后 515 passed, 3 skipped）
+QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -q \
+  tests/test_feature_gate_guards.py tests/test_feature_config_key_liveness.py \
+  tests/test_module_manifest.py tests/test_feature_modules_gating.py \
+  tests/test_feature_activation.py tests/test_settings_features.py \
+  tests/test_product_e2e_manifest.py tests/test_reference_citations.py
+
 # app / 平台相关（2026-12-30：71 passed, 3 skipped, 2 failed 均为已知环境红）
 QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -q \
   tests/test_app_exit_order.py tests/test_app_lazy_imports.py \
@@ -161,6 +168,10 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -q \
 
 - `tests/test_platform_linux_x11.py` 中 2 条：本机是 Linux/X11，X11 兼容层实际启用，测试却按「在非 X11 上关闭」断言。
 - `tests/test_menu_layout.py` 中 3 条响应式编辑器用例：`layoutMode == 'wide'` 而非断言中的 `'medium'`。
+- `tests/test_island_alert_colors.py`（2 条）：offscreen 下找不到满足条件的收缩级。
+- `tests/test_owner_widget_thread_lifetime.py`（偶发 1 条）：用例对 Qt 对象释放时机敏感，单跑与全量结果不一致。
+- `tests/test_assistant_self_drawn_theme.py`（2 条）、`tests/test_petcore_net.py`（1 条，本机代理拦截导致未抛 HTTPError）、`tests/test_assistant_migration_ui.py`（1 条）也已在纯上游复现。
+- 需要真实执行引擎二进制的 `tests/test_agent_headless.py`、`tests/test_c4_*.py`、`tests/test_scheduler_*.py`、`tests/test_harness_projection.py`：本机未构建 pet-harness（`PET_HARNESS_BIN` 缺省），属环境红而非合并回归。
 
 确认方法：在干净基线复跑。
 
@@ -171,7 +182,7 @@ cd /tmp/upstream_check && QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -
 cd - && git worktree remove /tmp/upstream_check
 ```
 
-全量测试 `QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -q tests` 在本机非常慢（历史约 40 分钟+），合并时至少跑完上面两组聚焦集；时间允许再跑全量。2026-12-30 本次合并因耗时只跑了聚焦集（343 passed），未完成全量。
+全量测试 `QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -q tests` 在本机非常慢（2026-12-30 实测 74 分钟，24189 passed / 1397 skipped），合并时至少跑完上面几组聚焦集；时间允许再跑全量。本次全量暴露并修复了几处合并后集成守卫：`pet/memory_brain/module.toml`（声明层 18 模块）、`brain_runtime.py` 的相对导入（`..brain`）、产品真环境基线（新增 `tests/test_brain_map_panels.py`）、文档行号引用漂移、设置页 17→18 模块断言；修复后相关守卫全绿，余下失败均可在纯上游 `upstream/main` 复现（见上）。全量跑中另有 28 个 setup error（`pet.chat.agent_tools` 属性缺失）在单文件复跑不复现，未定位到合并改动。
 
 启动冒烟（Linux/X11）：
 

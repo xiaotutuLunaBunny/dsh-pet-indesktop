@@ -172,3 +172,91 @@ def test_collision_timer_only_runs_with_two_pets(app, tmp_path: Path) -> None:
         assert not manager._collision_timer.isActive()
     finally:
         manager.shutdown()
+
+
+def test_edge_probe_is_shared_with_spawned_pets(app, tmp_path: Path) -> None:
+    """生小肥鱼要继承主宠的边缘探头；旧子宠档案里的独立旧值以主宠为准。"""
+    config = Config(tmp_path)
+    config.set("character", "fallback")
+    config.set("edge_probe_enabled", True)
+    stale = Config(
+        tmp_path,
+        {"character": "fallback", "edge_probe_enabled": False},
+        filename=paths.pet_config_path(tmp_path, 1).name,
+    )
+    stale.save()
+    host = FakeHost([fallback()])
+    manager = PetManager(host, tmp_path, config)
+    host.pets = manager
+    try:
+        primary = manager.create_primary(fallback())
+        child = manager.spawn()
+        assert child is not None
+        assert primary._edge_probe.enabled is True
+        assert child.config.get("edge_probe_enabled") is True
+        assert child._edge_probe.enabled is True
+        # 在任意一只宠上切换开关，主宠和子宠一起变。
+        primary.toggle_edge_probe()
+        assert primary._edge_probe.enabled is False
+        assert child._edge_probe.enabled is False
+        assert child.config.get("edge_probe_enabled") is False
+        child.toggle_edge_probe()
+        assert primary._edge_probe.enabled is True
+        assert child._edge_probe.enabled is True
+        assert config.get("edge_probe_enabled") is True
+    finally:
+        manager.shutdown()
+
+
+def test_edge_probe_works_on_each_screen(app, tmp_path: Path, monkeypatch) -> None:
+    """两块屏各自的外缘都要能探头：宠物身体在哪块屏，就以哪块屏为边界。"""
+    import time
+
+    from petcore.platform import screens as screen_mod
+    from petcore.platform.screens import ScreenInfo, ScreenLayout
+
+    layout = ScreenLayout(
+        (
+            ScreenInfo("HDMI-0", 0, 0, 1920, 1080),
+            ScreenInfo("DP-4", 1920, 0, 2560, 1600),
+        ),
+        primary="DP-4",
+    )
+    monkeypatch.setattr(screen_mod, "snapshot_from_qt", lambda app=None: layout)
+    config = Config(tmp_path)
+    config.set("character", "fallback")
+    config.set("edge_probe_enabled", True)
+    host = FakeHost([fallback()])
+    manager = PetManager(host, tmp_path, config)
+    host.pets = manager
+    try:
+        manager.create_primary(fallback())
+        child = manager.spawn()
+        assert child is not None
+        child._layout = layout
+        bx, by, bw, bh = child.body_local_rect()
+
+        def wait_probe(expected):
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline:
+                app.processEvents()
+                time.sleep(0.01)
+                if child.probe_active and expected(child.probe_angle()):
+                    break
+
+        # 第二块屏（HDMI-0，副屏）左外缘
+        child.move(-bx, 300 - by)
+        child._edge_probe.on_release(True)
+        wait_probe(lambda angle: angle > 40.0)
+        assert child.probe_active is True
+        assert child.probe_angle() > 40.0
+
+        # 主屏（DP-4）右外缘
+        child._edge_probe.cancel("test", restore=False)
+        child.move(4480 - bx - bw, 400 - by)
+        child._edge_probe.on_release(True)
+        wait_probe(lambda angle: angle < -40.0)
+        assert child.probe_active is True
+        assert child.probe_angle() < -40.0
+    finally:
+        manager.shutdown()

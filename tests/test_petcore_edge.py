@@ -49,3 +49,14 @@ def test_probe_body_bounds_expands_by_one_body_width_and_subtracts_offset():
         BOUNDS[2] + 2 * BODY[2] + 2 * BODY[0],
         BOUNDS[3] + 2 * BODY[1],
     )
+
+
+def test_edge_side_rejects_body_straddling_screen_seam():
+    """多屏并排时身体横跨屏缝不算贴边：左右两块屏各自的边界都不能误判。"""
+    hdmi = (0, 0, 1920, 1080)
+    dp4 = (1920, 0, 2560, 1600)
+    straddling = (1920 - 108, 300, 216, 270)
+    assert edge_side_at_rest(straddling, hdmi) is None
+    assert edge_side_at_rest(straddling, dp4) is None
+    assert edge_side_at_rest((0, 300, 216, 270), hdmi) == "left"
+    assert edge_side_at_rest((4480 - 216, 300, 216, 270), dp4) == "right"

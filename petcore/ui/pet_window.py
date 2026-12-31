@@ -323,10 +323,18 @@ class PetWindow(PetSurface):
         self.move(int(round(x)), self.y())
 
     def probe_bounds(self) -> tuple[int, int, int, int] | None:
+        # 边缘探头以宠物身体实际所在的那块屏为边界：不写死主屏，
+        # 第二块屏（以及任意副屏）的左右外缘同样可以探头。
         layout = self._layout or screen_mod.snapshot_from_qt()
-        screen = screen_mod.screen_for_rect(
-            self.body_rect(), layout
-        )
+        if not layout.screens:
+            return None
+        body = self.body_rect()
+        cx = body[0] + body[2] / 2.0
+        cy = body[1] + body[3] / 2.0
+        for candidate in layout.screens:
+            if candidate.x <= cx < candidate.right and candidate.y <= cy < candidate.bottom:
+                return candidate.rect
+        screen = screen_mod.screen_for_rect(body, layout)
         return screen.rect if screen is not None else None
 
     def stop_for_probe(self) -> None:
@@ -345,9 +353,14 @@ class PetWindow(PetSurface):
             self.config.save()
 
     def toggle_edge_probe(self) -> None:
-        self.set_edge_probe_enabled(
-            not bool(self.config.get("edge_probe_enabled"))
-        )
+        enabled = not bool(self.config.get("edge_probe_enabled"))
+        manager = getattr(self.host, "pets", None)
+        setter = getattr(manager, "set_edge_probe_enabled", None)
+        if callable(setter):
+            # 菜单里的「边缘探头」是全局开关：生出来的小鱼崽一起生效。
+            setter(enabled)
+            return
+        self.set_edge_probe_enabled(enabled)
 
     def start(self, character: CharacterSpec | None = None) -> None:
         character = character or (self.available_characters()[0] if self.available_characters() else None)
@@ -3336,8 +3349,14 @@ class PetWindow(PetSurface):
         self.effects.start_spin(direct=True)
 
     def spawn_pet(self) -> None:
-        if self.host.pets is not None:
-            self.host.pets.spawn()
+        if self.host.pets is None:
+            return
+        spawn_near = getattr(self.host.pets, "spawn_near", None)
+        if callable(spawn_near):
+            # 从哪只宠点的「生小肥鱼」就生在它旁边（副屏子宠也是）。
+            spawn_near(self)
+            return
+        self.host.pets.spawn()
 
     def clear_spawned_pets(self) -> None:
         if self.host.pets is not None:

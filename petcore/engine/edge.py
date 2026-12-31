@@ -27,9 +27,12 @@ def edge_side_at_rest(
     left, _top, bwidth, _bheight = bounds
     if width <= 0:
         return None
-    if x <= left + tolerance:
+    # 多屏下身体可能横跨隔壁屏：只有身体确实落在本屏内（含 1px 取整容差）
+    # 且贴住本屏左/右缘才算探头，避免贴着屏缝停住却被误判成贴边。
+    if left <= x <= left + tolerance:
         return "left"
-    if x + width >= left + bwidth - tolerance:
+    right = left + bwidth
+    if right - tolerance <= x + width <= right:
         return "right"
     return None
 

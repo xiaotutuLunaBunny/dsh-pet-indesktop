@@ -44,6 +44,7 @@ SEED_EXCLUDED_KEYS = frozenset(
 )
 SHARED_KEYS = (
     "click_through",
+    "edge_probe_enabled",
     "active_pets",
     "allow_feature_mods",
     "hotkey_toggle_pet",
@@ -120,10 +121,30 @@ class PetManager(QObject):
         if hasattr(self, "social"):
             self.social.sync_timer()
 
+    def _apply_shared_to(self, config: Config) -> bool:
+        """把主宠持有的共享开关（含边缘探头）同步到子宠档案。"""
+        changed = False
+        for key in SHARED_KEYS:
+            if key not in self.config.data:
+                continue
+            value = self.config.get(key)
+            if config.get(key) != value:
+                config.set(key, value)
+                changed = True
+        return changed
+
     def seed_config(self, slot: int) -> Config:
         path = paths.pet_config_path(self.root, slot)
         if path.exists():
-            return Config.load(self.root, filename=path.name)
+            config = Config.load(self.root, filename=path.name)
+            # 旧子宠档案可能停留在「主宠还没开边缘探头」时的独立值；
+            # 重新生成/恢复时以主宠的共享开关为准，避免小鱼崽漏掉探头。
+            if self._apply_shared_to(config):
+                try:
+                    config.save()
+                except OSError:
+                    logger.warning("failed to sync shared config for slot %s", slot, exc_info=True)
+            return config
         seed = {
             key: value
             for key, value in self.config.data.items()
@@ -133,13 +154,21 @@ class PetManager(QObject):
             seed["scale"] = float(self.config.get("spawn_scale") or 0.72)
         seed["autostart"] = False
         config = Config(self.root, seed, filename=path.name)
+        self._apply_shared_to(config)
         try:
             config.save()
         except OSError:
             logger.warning("failed to seed pet config %s", path, exc_info=True)
         return config
 
-    def spawn(self, *, slot: int | None = None, character_id: str | None = None) -> PetWindow | None:
+    def spawn(
+        self,
+        *,
+        slot: int | None = None,
+        character_id: str | None = None,
+        anchor: PetWindow | None = None,
+        place: bool = True,
+    ) -> PetWindow | None:
         if len(self.windows) >= MAX_PETS:
             self._say(f"最多同时显示 {MAX_PETS} 只桌宠。")
             return None
@@ -157,10 +186,31 @@ class PetManager(QObject):
         character = host.character_for(character_id or str(config.get("character") or ""))
         window.start(character)
         self._attach_interaction(window)
-        self._place_spawned(window, slot)
+        if place:
+            self._place_spawned(window, slot, anchor=anchor)
         self._sync_collision_timer()
         self.remember_active()
         return window
+
+    def spawn_near(self, anchor: PetWindow) -> PetWindow | None:
+        """在指定桌宠（可能是副屏上的子宠）旁边生一只小肥鱼。"""
+        return self.spawn(anchor=anchor)
+
+    def set_edge_probe_enabled(self, enabled: bool, *, persist: bool = True) -> None:
+        """边缘探头是全局开关：主宠与全部子宠一起开/关并落盘。"""
+        enabled = bool(enabled)
+        for window in self.each():
+            window.set_edge_probe_enabled(enabled, persist=False)
+            window.config.set("edge_probe_enabled", enabled)
+            if persist:
+                try:
+                    window.config.save()
+                except OSError:
+                    logger.warning(
+                        "failed to persist edge probe setting for slot %s",
+                        window.slot,
+                        exc_info=True,
+                    )
 
     def _attach_interaction(self, window: PetWindow) -> None:
         """新窗口必须补挂点击/投喂监听：内置特性只对启动时已存在的窗口挂过。"""
@@ -196,21 +246,23 @@ class PetManager(QObject):
         if callable(notify):
             notify(window)
 
-    def _place_spawned(self, window: PetWindow, slot: int) -> None:
+    def _place_spawned(
+        self, window: PetWindow, slot: int, *, anchor: PetWindow | None = None
+    ) -> None:
         window._layout = screen_mod.snapshot_from_qt()
         bounds = window.probe_bounds()
         if bounds is None:
             return
         bx, by, bw, bh = window.body_local_rect()
-        primary = self.primary
-        anchor = primary.body_rect() if primary is not None else bounds
+        parent = anchor if anchor is not None and anchor is not window else self.primary
+        anchor_rect = parent.body_rect() if parent is not None else bounds
         occupied = [
             other.body_rect()
             for other in self.windows.values()
             if other is not window and other.isVisible()
         ]
         body_x, body_y = spawn_mod.choose_spawn_position(
-            anchor, (bw, bh), bounds, occupied
+            anchor_rect, (bw, bh), bounds, occupied
         )
         window.move(int(body_x - bx), int(body_y - by))
         window._remember_geometry()
@@ -225,7 +277,8 @@ class PetManager(QObject):
                 if not paths.pet_config_path(self.root, slot).exists():
                     self.diagnostics.append(f"pet slot {slot}: missing config, skipped")
                     continue
-                window = self.spawn(slot=slot)
+                # 恢复已有子宠必须保留它上次记住的位置/屏幕，不再按新生成重排。
+                window = self.spawn(slot=slot, place=False)
                 if window is not None:
                     restored.append(window)
             except Exception as exc:

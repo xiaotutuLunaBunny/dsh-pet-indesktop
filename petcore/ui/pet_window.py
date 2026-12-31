@@ -520,6 +520,11 @@ class PetWindow(PetSurface):
                 | Qt.WindowType.FramelessWindowHint
                 | Qt.WindowType.WindowDoesNotAcceptFocus
             )
+            if sys.platform == "linux":
+                # override-redirect: i3 等不认 _KDE_NET_WM_WINDOW_TYPE_OVERRIDE 的 WM
+                # 不再接管并钳制本窗，允许边缘探头把窗口移出屏幕边界（半身出屏）。
+                # 与 legacy pet/platform_linux.py::_x11_bypass_wm_flag 行为对齐。
+                flags |= Qt.WindowType.BypassWindowManagerHint
         if self.always_on_top:
             flags |= Qt.WindowType.WindowStaysOnTopHint
         flags = window_policy.passive_flags(flags)

@@ -314,6 +314,7 @@ exec --no-startup-id trayer --edge top --align right --widthtype request \
 | **鼠标点不中宠物 / 扩展屏后位置错乱**（旧代码 + i3；现行代码已内置修复，出现即检查代码回退） | i3 接管 overlay 窗 reparent 到错误原点，Qt 几何与真实全局坐标错位（§3 说明） | `xwininfo -root -tree`：overlay 窗若在 `i3-frame` 容器里、绝对坐标 ≠ 虚拟桌面原点即命中 | 升级到含 `BypassWindowManagerHint` 的版本（`pet/platform_linux.py`）；临时救场 `i3-msg '[class="^dsh-pet-standalone$"] floating enable, border none, move absolute position 0 0'` |
 | 中文打不进去（候选窗不出现），但 fcitx5 在跑、三个 IM 环境变量都对 | Qt 的 fcitx5 插件 dlopen 失败（插件与进程内 Qt 的私有 ABI 版本不同），Qt 静默回退 compose 上下文 | `./petctl.sh setup-im` 报 broken 并打印 `undefined symbol: …QtPrivate_6_10_2`；`grep platforminputcontexts /proc/<pid>/maps` 只有 compose | 开发态：`sudo apt install qt6-base-private-dev && ./petctl.sh setup-im` 后 `./petctl.sh restart`（§2.6.1）；成品侧检查随包 `platforminputcontexts` 目录是否齐 |
 | 在线功能（聊天/天气/歌词）失败 | 无外网 / 代理 | `curl -sS -o /dev/null -w "%{http_code}\n" https://pypi.org` | 设 `HTTPS_PROXY` 或直连 |
+| **贴到屏幕边缘不出现「45° 半身探头」特效**（GNOME 正常、i3 只贴边） | 原生版窗口缺 `BypassWindowManagerHint`，i3 接管并钳制，窗口无法越出屏幕边界（另需确认 `edge_probe_enabled=true`，默认 false） | `xwininfo -id <桌宠窗> \| grep -i 'Override Redirect'` 为 `No`；`grep BypassWindowManagerHint petcore/ui/pet_window.py` 无输出 | 更新到含 override-redirect 修复的版本（`petcore/ui/pet_window.py::_apply_flags`，对齐 `pet/platform_linux.py::_x11_bypass_wm_flag`）+ 打开「边缘探头」开关；完整步骤见 `docs/EDGE-PROBE-I3-TROUBLESHOOTING.md` |
 
 ---
 
@@ -374,3 +375,4 @@ ps -eo pid=,args= | grep '\.venv/bin/python -m pet' | grep -v grep
 - 启动/停止脚本本身：`petctl.sh`（仓库根），用法见脚本头部与 `README.md` 的「测试与验证」「打包发布」。
 - 平台行为基线：`README.md`、`.agents/skills/desktop-pet-ui-style/`、`.agents/skills/qt-ui-review/`。
 - 打包/依赖口径：`docs/ONEDIR_PACKAGING.md`、`requirements.txt`（PySide6 `<6.12` 封顶与 Linux 引用泄漏说明）。
+- 边缘探头特效在 i3 下不生效的专项排查：`docs/EDGE-PROBE-I3-TROUBLESHOOTING.md`。

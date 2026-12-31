@@ -126,8 +126,10 @@ cleanup_stale_petcore_locks() {
 # 只认「命令行以 <venv>/bin/python -m pet 开头」的进程：单纯包含这段文字的
 # shell / grep / 编辑器不算，避免误判、误杀。
 find_stray_pids() {
+    # ps 的左对齐空表头输出会带前导空格（如 "   3380 /path/python ..."），
+    # 剥离 pid 时先把前导空白也算进去，否则开头的命令行永远匹配不上。
     ps -eo pid=,args= 2>/dev/null |
-        awk -v needle="$NEEDLE" '{ pid = $1; sub(/^[^ ]+[ ]+/, ""); if (index($0, needle) == 1) print pid }'
+        awk -v needle="$NEEDLE" '{ pid = $1; line = $0; sub(/^[[:space:]]*[0-9]+[[:space:]]+/, "", line); if (index(line, needle) == 1) print pid }'
 }
 
 # ---------- Python 环境 ----------
